@@ -63,6 +63,7 @@ export function DataHealth() {
         </button>
       </div>
       <p className="muted">{sync.lastSyncAt ? `Последний ответ сервера по Самарканду · ${time.format(new Date(sync.lastSyncAt))}` : 'Ответ сервера в этом сеансе пока не получен.'}</p>
+      {process.env.NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION && <small className="muted">Тестовая сборка {process.env.NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION}</small>}
       {checked && <p role="status" className="muted">{checked}</p>}
       {summary && <>
         <dl className={styles.stats}>
