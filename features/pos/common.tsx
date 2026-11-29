@@ -1,11 +1,11 @@
 'use client'
 import { Cloud, CloudOff, Delete, RefreshCw, TriangleAlert, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSyncState, getEngine } from '@/features/app/runtime'
 import { retryBlocked } from '@/data/outbox'
 import { getDb } from '@/data/local-db'
 import { formatUZS } from '@/domain/money'
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 
 export function Money({ v, className }: { v: number; className?: string }) {
   return <span className={className}>{formatUZS(v)}<span className="muted" style={{ fontSize: '.8em' }}>&nbsp;сум</span></span>
@@ -59,15 +59,37 @@ export function SyncBadge({ compact = false }: { compact?: boolean }) {
 /** Диалог: появление 180 мс; на телефоне — нижний лист. Закрытие крестиком/фоном/Esc — с короткой анимацией (140 мс). */
 export function Modal({ title, onClose, children, width = 520, closeDisabled = false }: { title: string; onClose: () => void; children: ReactNode; width?: number; closeDisabled?: boolean }) {
   const [closing, setClosing] = useState(false)
+  const dialog = useRef<HTMLDivElement>(null)
   const close = () => { if (closing || closeDisabled) return; setClosing(true); setTimeout(onClose, 140) }
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  })
+    const el = dialog.current
+    const opener = document.activeElement
+    if (!el || el.contains(opener)) return
+    el.focus({ preventScroll: true })
+    return () => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true }) }
+  }, [])
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      close()
+    }
+    if (e.key !== 'Tab') return
+    const controls = [...e.currentTarget.querySelectorAll<HTMLElement>('button, input, textarea, select, a[href], [tabindex]')]
+      .filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0)
+    const first = controls[0]
+    const last = controls.at(-1)
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === e.currentTarget)) {
+      e.preventDefault()
+      last?.focus()
+    } else if (!e.shiftKey && (document.activeElement === last || !first)) {
+      e.preventDefault()
+      first?.focus()
+    }
+  }
   return (
     <div className={`scrim${closing ? ' is-closing' : ''}`} role="dialog" aria-modal="true" aria-label={title} onClick={close}>
-      <div className="dialog" style={{ maxWidth: width }} onClick={(e) => e.stopPropagation()}>
+      <div className="dialog" ref={dialog} tabIndex={-1} onKeyDown={onKeyDown} style={{ maxWidth: width }} onClick={(e) => e.stopPropagation()}>
         <div className="dialog-head flex items-center justify-between gap-2">
           <h2 className="text-xl font-bold">{title}</h2>
           <button className="btn btn-ghost btn-icon" disabled={closeDisabled} onClick={close} aria-label="Закрыть"><X size={20} /></button>
