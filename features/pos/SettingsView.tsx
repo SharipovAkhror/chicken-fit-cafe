@@ -15,7 +15,7 @@ const ROLE: Record<string, string> = { admin: 'Администратор', cash
 
 export function SettingsView({ paper, setPaper, rescue }: { paper: Paper; setPaper: (p: Paper) => void; rescue: RescueView | null }) {
   const { db, session, logout } = useRuntime()
-  const [theme, toggleTheme] = useTheme()
+  const [theme, setTheme] = useTheme()
   const prefs = useLiveQuery(async () => ({ r: (await db.kv.get('pref:printReceipt'))?.value, k: (await db.kv.get('pref:printKitchen'))?.value }), [db])
   const receipt = (prefs?.r as boolean | undefined) ?? true
   const kitchen = (prefs?.k as boolean | undefined) ?? false
@@ -45,8 +45,8 @@ export function SettingsView({ paper, setPaper, rescue }: { paper: Paper; setPap
         <div className="setting-row">
           <span><b>Тема</b><span className="muted text-sm block">Тёмная удобнее вечером</span></span>
           <div className="seg" role="radiogroup" aria-label="Тема">
-            <button role="radio" aria-checked={theme !== 'dark'} onClick={() => theme === 'dark' && toggleTheme()}>Светлая</button>
-            <button role="radio" aria-checked={theme === 'dark'} onClick={() => theme !== 'dark' && toggleTheme()}>Тёмная</button>
+            <button role="radio" aria-checked={theme === 'light'} onClick={() => setTheme('light')}>Светлая</button>
+            <button role="radio" aria-checked={theme === 'dark'} onClick={() => setTheme('dark')}>Тёмная</button>
           </div>
         </div>
       </section>

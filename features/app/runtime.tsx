@@ -1,6 +1,7 @@
 'use client'
 /** Рантайм клиента: локальная БД, движок синхронизации, сессия. */
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import { getDb, getDeviceId, type LocalDb } from '@/data/local-db'
 import { supabaseApi, supabaseConfigured, type Api } from '@/data/api'
 import { SyncEngine, type SyncState } from '@/data/sync'
@@ -89,17 +90,13 @@ export function useRuntime(): Ctx {
   return c
 }
 
-export function useTheme(): ['light' | 'dark', () => void] {
-  const [t, setT] = useState<'light' | 'dark'>('light')
-  useEffect(() => {
-    getDb().kv.get('theme').then((r) => r?.value === 'dark' && setT('dark'))
-  }, [])
-  const toggle = useCallback(() => {
-    setT((p) => {
-      const n = p === 'dark' ? 'light' : 'dark'
-      void getDb().kv.put({ key: 'theme', value: n })
-      return n
-    })
-  }, [])
-  return [t, toggle]
+type Theme = 'light' | 'dark'
+
+export function useTheme(): [Theme, (theme: Theme) => void] {
+  const { db } = useRuntime()
+  const preference = useLiveQuery(() => db.kv.get('theme'), [db])
+  const setTheme = useCallback((value: Theme) => {
+    void db.kv.put({ key: 'theme', value })
+  }, [db])
+  return [preference?.value === 'dark' ? 'dark' : 'light', setTheme]
 }
