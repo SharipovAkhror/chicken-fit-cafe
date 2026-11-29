@@ -19,6 +19,7 @@ export type SyncState = {
   blocked: number
   lastSyncAt: string | null
   lastError: string | null
+  orderConflict?: string
   sessionExpired: boolean
 }
 
@@ -75,6 +76,7 @@ export class SyncEngine {
     return () => void this.listeners.delete(fn)
   }
   getState = () => this.state
+  dismissOrderConflict = () => this.set({ orderConflict: undefined })
   private set(p: Partial<SyncState>) {
     this.state = { ...this.state, ...p }
     this.listeners.forEach((l) => l())
@@ -160,6 +162,7 @@ export class SyncEngine {
     this.set({ syncing: true })
     try {
       const fr = await flushOutbox(this.db, this.api, session.token, undefined, session.staff.role === 'kitchen')
+      if (fr.orderConflict) this.set({ orderConflict: fr.orderConflict })
       if (fr.stoppedBy === 'unauthorized') throw new ServerError('unauthorized', false, 'unauthorized')
       // Один полный pull после обновления возвращает серверное состояние меню
       // на устройства, где могла остаться отменённая автосверка старой кассы.

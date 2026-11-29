@@ -44,7 +44,7 @@ export function downloadJson(data: unknown, filename: string) {
 export const backupFilename = (d = new Date()) =>
   `chickenfit-backup-${new Date(d.getTime() + 5 * 3600_000).toISOString().slice(0, 16).replace(/[:T]/g, '-')}.json`
 
-const replayKinds = new Set<MutationKind>(['order.upsert', 'order.set_status', 'order.cancel', 'shift.upsert', 'menu.upsert', 'table.upsert'])
+const replayKinds = new Set<MutationKind>(['order.upsert', 'order.set_status', 'order.cancel', 'order.merge', 'shift.upsert', 'menu.upsert', 'table.upsert'])
 const uuidPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i
 const time = (date: unknown): date is string => typeof date === 'string' && Number.isFinite(Date.parse(date))
 const records = <T>(rows: T[] | undefined): T[] => {

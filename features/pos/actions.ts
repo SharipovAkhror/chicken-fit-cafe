@@ -4,7 +4,7 @@ import { computeTotals, mergeCarts, type CartItem } from '@/domain/cart'
 import { isActive, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
 import type { LocalDb, MenuItemRow } from '@/data/local-db'
 import { readKitchenTickets, writeKitchenTickets } from '@/data/kitchen'
-import { enqueue } from '@/data/outbox'
+import { enqueue, hasPendingMerge, mutationEntityIds } from '@/data/outbox'
 import { orderToPayload, shiftToPayload } from '@/data/mappers'
 import { getEngine } from '@/features/app/runtime'
 
@@ -37,6 +37,10 @@ export function withTotals(o: Order, items: CartItem[], discountPercent = o.disc
 
 async function stageOrder(db: LocalDb, o: Order, extra: Record<string, unknown> = {}): Promise<Order> {
   const stored = await db.orders.get(o.id)
+  if (await hasPendingMerge(db, o.id)) throw new Error('Дождитесь синхронизации объединения столов.')
+  if (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null))) {
+    throw new Error('Заказ уже изменён. Откройте его заново.')
+  }
   const next: Order = { ...o, number: stored?.number || o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false }
   await db.orders.put(next)
   await enqueue(db, 'order.upsert', next.id, orderToPayload(next, extra))
@@ -53,6 +57,7 @@ export async function pushOrderDraft(db: LocalDb, id: string): Promise<Order | u
   const next = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
     const draft = await db.orders.get(id)
     if (!draft?.dirty || !isActive(draft) || (!draft.items.length && !draft.number)) return
+    if (await hasPendingMerge(db, id)) return
     return stageOrder(db, draft)
   })
   if (next) getEngine().kick()
@@ -75,7 +80,7 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
     if (requiredMethod && requiredMethod !== method) {
       throw new Error('Используйте способ первой оплаты.')
     }
-    const status = statusAfterPayment(o)
+    const status = statusAfterPayment({ ...o, status: stored?.status ?? o.status })
     return stageOrder(db, {
       ...o,
       paymentStatus: 'paid',
@@ -91,19 +96,24 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
   return next
 }
 
-export async function setStatus(db: LocalDb, o: Pick<Order, 'id' | 'paymentStatus' | 'status'>, status: OrderStatus, kitchenStaffId?: string): Promise<void> {
+export async function setStatus(db: LocalDb, o: Pick<Order, 'id' | 'paymentStatus' | 'status'>, status: OrderStatus, kitchenStaffId?: string): Promise<boolean> {
   const final = status === 'served' && o.paymentStatus === 'paid' ? 'completed' : status
-  await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+  const changed = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+    if (await hasPendingMerge(db, o.id)) return false
     if (kitchenStaffId) {
       const tickets = await readKitchenTickets(db, kitchenStaffId) ?? []
-      if (!tickets.some((ticket) => ticket.id === o.id && ticket.status === o.status)) return
+      if (!tickets.some((ticket) => ticket.id === o.id && ticket.status === o.status)) return false
       await writeKitchenTickets(db, kitchenStaffId, tickets.map((ticket) => ticket.id === o.id ? { ...ticket, status: final } : ticket))
     } else {
+      const stored = await db.orders.get(o.id)
+      if (!stored || stored.status !== o.status) return false
       await db.orders.update(o.id, { status: final, updatedAt: new Date().toISOString() })
     }
     await enqueue(db, 'order.set_status', o.id, { id: o.id, status: final })
+    return true
   })
-  getEngine().kick()
+  if (changed) getEngine().kick()
+  return changed
 }
 
 /**
@@ -111,12 +121,17 @@ export async function setStatus(db: LocalDb, o: Pick<Order, 'id' | 'paymentStatu
  * Без PIN (решение владельца); причина необязательна — пустую сервер запишет как «Без причины».
  * Черновик без номера (не уходил на сервер) просто удаляется.
  */
-async function stageCancellation(db: LocalDb, o: Order, reason: string, mergedInto?: string): Promise<void> {
+async function stageCancellation(db: LocalDb, o: Order, reason: string): Promise<void> {
   const current = await db.orders.get(o.id) ?? o
+  if (await hasPendingMerge(db, o.id)) throw new Error('Дождитесь синхронизации объединения столов.')
+  if (current.status === 'cancelled') return
+  if (!isActive(current) || (current.reopenedAt ?? null) !== (o.reopenedAt ?? null)) {
+    throw new Error('Заказ уже изменён. Откройте его заново.')
+  }
   if (!current.number) { await db.orders.delete(o.id); return }
   const r = reason.trim().slice(0, 200)
-  await db.orders.put({ ...current, status: 'cancelled', notes: [current.notes, `${mergedInto ? 'Объединён' : 'Отмена'}: ${r || 'Без причины'}`].filter(Boolean).join('\n'), updatedAt: new Date().toISOString(), dirty: false })
-  await enqueue(db, 'order.cancel', o.id, { id: o.id, reason: r, mergedInto: mergedInto ?? null })
+  await db.orders.put({ ...current, status: 'cancelled', notes: [current.notes, `Отмена: ${r || 'Без причины'}`].filter(Boolean).join('\n'), updatedAt: new Date().toISOString(), dirty: false })
+  await enqueue(db, 'order.cancel', o.id, { id: o.id, reason: r })
 }
 
 export async function cancelOrder(db: LocalDb, o: Order, reason: string): Promise<void> {
@@ -131,6 +146,7 @@ export async function cancelOrder(db: LocalDb, o: Order, reason: string): Promis
  */
 export async function discardUnsyncedOrder(db: LocalDb, orderId: string): Promise<void> {
   await db.transaction('rw', db.orders, db.outbox, async () => {
+    if (await hasPendingMerge(db, orderId)) throw new Error('Дождитесь синхронизации объединения столов.')
     await db.outbox.where('entityId').equals(orderId).delete()
     await db.orders.delete(orderId)
   })
@@ -139,18 +155,29 @@ export async function discardUnsyncedOrder(db: LocalDb, orderId: string): Promis
 
 /** Есть ли у заказа неотправленные изменения (значит, сервер мог его ещё не видеть). */
 export async function hasUnsynced(db: LocalDb, orderId: string): Promise<boolean> {
-  return (await db.outbox.where('entityId').equals(orderId).count()) > 0
+  return (await db.outbox.filter((row) => mutationEntityIds(row).includes(orderId)).count()) > 0
 }
 
-/** Объединить счёт стола `from` в заказ `into` (#9): позиции переносятся, исходный заказ отменяется с причиной «Объединён…». */
+/** Сервер переносит позиции и закрывает исходный счёт одной транзакцией. */
 export async function mergeOrders(db: LocalDb, into: Order, from: Order, fromLabel: string): Promise<Order> {
   const saved = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
-    const target = await db.orders.get(into.id) ?? into
-    const source = await db.orders.get(from.id) ?? from
+    let target = await db.orders.get(into.id) ?? into
+    let source = await db.orders.get(from.id) ?? from
     if (!isActive(target) || !isActive(source) || target.id === source.id) throw new Error('Один из заказов уже изменился.')
+    if (await hasPendingMerge(db, target.id) || await hasPendingMerge(db, source.id)) throw new Error('Дождитесь синхронизации объединения столов.')
+    if (target.reopenedAt || source.reopenedAt) throw new Error('Сначала завершите расчёт по возобновлённому заказу.')
+    if (!target.number || target.dirty) target = await stageOrder(db, target)
+    if (!source.number || source.dirty) source = await stageOrder(db, source)
     const items = mergeCarts(target.items, source.items)
-    const next = await stageOrder(db, { ...withTotals(target, items), precheckAt: target.precheckAt ? null : target.precheckAt })
-    await stageCancellation(db, source, `Объединён со счётом №${next.number} (${fromLabel})`, next.id)
+    const updatedAt = new Date().toISOString()
+    const next: Order = { ...withTotals(target, items), precheckAt: target.precheckAt ? null : target.precheckAt, updatedAt, dirty: false }
+    const reason = `Объединён со счётом №${next.number} (${fromLabel})`
+    await db.orders.put(next)
+    await db.orders.put({ ...source, status: 'cancelled', notes: [source.notes, reason].filter(Boolean).join('\n'), updatedAt, dirty: false })
+    await enqueue(db, 'order.merge', next.id, orderToPayload(next, {
+      sourceId: source.id, reason, sourceItems: source.items, sourceTotal: source.total, sourceTableId: source.tableId ?? null,
+      targetItems: target.items, targetTotal: target.total, targetTableId: target.tableId ?? null,
+    }))
     return next
   })
   getEngine().kick()
@@ -185,9 +212,10 @@ export async function closeShift(db: LocalDb, s: Shift, countedCash: number, not
 
 /** Черновик (корзина) — только локально, без отправки; pull его не перезапишет (dirty). */
 export async function saveDraftLocal(db: LocalDb, o: Order): Promise<void> {
-  await db.transaction('rw', db.orders, async () => {
+  await db.transaction('rw', db.orders, db.outbox, async () => {
     const stored = await db.orders.get(o.id)
     if (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null))) return
+    if (await hasPendingMerge(db, o.id)) return
     await db.orders.put({ ...o, number: stored?.number || o.number, updatedAt: new Date().toISOString(), dirty: true })
   })
 }

@@ -68,7 +68,14 @@ export function ReopenOrderDialog({ order, onClose, onReopened, onDiscarded }: {
   const [err, setErr] = useState<string | null>(null)
   const [unsynced, setUnsynced] = useState(false)
   useEffect(() => { void hasUnsynced(db, order.id).then(setUnsynced) }, [db, order.id])
-  const discard = async () => { setBusy(true); await discardUnsyncedOrder(db, order.id); (onDiscarded ?? onClose)() }
+  const discard = async () => {
+    setBusy(true)
+    setErr(null)
+    try {
+      await discardUnsyncedOrder(db, order.id)
+      ;(onDiscarded ?? onClose)()
+    } catch (e) { setErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
   const run = async () => {
     setErr(null); setBusy(true)
     try {

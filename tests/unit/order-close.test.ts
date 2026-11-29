@@ -7,7 +7,8 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 vi.mock('@/features/app/runtime', () => ({ getEngine: () => ({ kick() {} }) }))
 import { LocalDb } from '@/data/local-db'
-import { pay, sendToKitchen, newOrder } from '@/features/pos/actions'
+import { pendingEntityIds } from '@/data/outbox'
+import { cancelOrder, mergeOrders, pay, sendToKitchen, newOrder } from '@/features/pos/actions'
 import { displayStatus, isActive, isClosed, isKitchenVisible, statusAfterPayment, type Order } from '@/domain/order'
 
 const kitchenItem = { id: 'combo', name: 'Супер Комбо Chicken', price: 45000, originalPrice: 45000, qty: 1, isKitchen: true }
@@ -64,5 +65,27 @@ describe('pay() в IndexedDB + outbox', () => {
     expect(paid.status).toBe('sent')
     expect(isActive(paid)).toBe(false)
     expect(isKitchenVisible(paid)).toBe(true)
+  })
+
+  it('устаревший экран не отправляет и не отменяет уже оплаченный заказ', async () => {
+    const draft = base()
+    await pay(db, draft, 'cash', 50000)
+    await expect(sendToKitchen(db, draft)).rejects.toThrow('Заказ уже изменён')
+    await expect(cancelOrder(db, draft, 'Гость ушёл')).rejects.toThrow('Заказ уже изменён')
+    expect(await db.orders.get(draft.id)).toMatchObject({ paymentStatus: 'paid', status: 'completed' })
+    expect(await db.outbox.count()).toBe(1)
+  })
+
+  it('объединение занимает одну мутацию и блокирует оплату, пока она не доставлена', async () => {
+    const target = base({ number: '123' })
+    const source = base({ number: '124', tableId: '4' })
+    await db.orders.bulkPut([target, source])
+    const merged = await mergeOrders(db, target, source, 'Стол 4')
+    expect(merged.total).toBe(90000)
+    expect(await db.orders.get(source.id)).toMatchObject({ status: 'cancelled' })
+    expect(await db.outbox.toArray()).toMatchObject([{ kind: 'order.merge', entityId: target.id, payload: { sourceId: source.id } }])
+    expect(await pendingEntityIds(db)).toEqual(new Set([target.id, source.id]))
+    await expect(pay(db, merged, 'cash', 90000)).rejects.toThrow('Дождитесь синхронизации')
+    expect(await db.outbox.count()).toBe(1)
   })
 })

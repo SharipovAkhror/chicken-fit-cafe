@@ -15,6 +15,16 @@ export function Money({ v, className }: { v: number; className?: string }) {
 export function SyncBadge({ compact = false }: { compact?: boolean }) {
   const s = useSyncState()
   const className = compact ? 'chip sync-icon' : 'chip'
+  if (s.orderConflict) {
+    const label = `${s.orderConflict} Нажмите, чтобы закрыть сообщение.`
+    return (
+      <button className={className} style={{ color: 'var(--danger)' }} onClick={getEngine().dismissOrderConflict}
+        aria-label={label} title={label}>
+        <TriangleAlert size={16} aria-hidden />
+        {!compact && <span>{s.orderConflict}</span>}
+      </button>
+    )
+  }
   if (s.configured && s.blocked > 0) {
     const label = `Ошибка синхронизации (${s.blocked}). Повторить`
     return (

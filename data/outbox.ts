@@ -24,21 +24,35 @@ export async function enqueue(
 
 export const backoffMs = (attempts: number): number => Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6))
 
+export function mutationEntityIds(row: Pick<OutboxRow, 'kind' | 'entityId' | 'payload'>): string[] {
+  return row.kind === 'order.merge' && typeof row.payload.sourceId === 'string'
+    ? [row.entityId, row.payload.sourceId]
+    : [row.entityId]
+}
+
+export async function hasPendingMerge(db: LocalDb, id: string): Promise<boolean> {
+  return (await db.outbox.filter((row) => row.kind === 'order.merge' && mutationEntityIds(row).includes(id)).count()) > 0
+}
+
 export function isObsoleteMenuReconciliation(row: Pick<OutboxRow, 'kind' | 'payload'>): boolean {
   const p = row.payload
   return row.kind === 'menu.upsert' && typeof p.id === 'string'
     && p.needsReview === true && p.available === false && Object.keys(p).length === 3
 }
 
-export type FlushResult = { sent: number; failed: number; blocked: number; needsFullPull?: boolean; stoppedBy?: 'network' | 'unauthorized' }
+export type FlushResult = {
+  sent: number; failed: number; blocked: number; needsFullPull?: boolean; orderConflict?: string
+  stoppedBy?: 'network' | 'unauthorized'
+}
 
 export async function flushOutbox(db: LocalDb, api: Api, token: string, now = () => Date.now(), kitchenOnly = false): Promise<FlushResult> {
   const res: FlushResult = { sent: 0, failed: 0, blocked: 0 }
   const rows = await db.outbox.orderBy('seq').toArray()
   const blockedEntities = new Set<string>()
   for (const row of rows) {
+    const entities = mutationEntityIds(row)
     if (kitchenOnly && row.kind !== 'order.set_status') {
-      blockedEntities.add(row.entityId)
+      for (const entity of entities) blockedEntities.add(entity)
       continue
     }
     if (isObsoleteMenuReconciliation(row)) {
@@ -47,8 +61,8 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
       continue
     }
     // FIFO в пределах сущности: если ранняя мутация заблокирована/ждёт — поздние по той же сущности ждут тоже
-    if (row.blocked || row.nextAttemptAt > now() || blockedEntities.has(row.entityId)) {
-      blockedEntities.add(row.entityId)
+    if (row.blocked || row.nextAttemptAt > now() || entities.some((entity) => blockedEntities.has(entity))) {
+      for (const entity of entities) blockedEntities.add(entity)
       if (row.blocked) res.blocked++
       continue
     }
@@ -57,6 +71,15 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
       await db.outbox.delete(row.seq!)
       if (duplicate || (result && typeof result === 'object' && ('skipped' in result || 'ignored' in result || 'already' in result))) {
         res.needsFullPull = true
+      }
+      if (result && typeof result === 'object' && 'ignored' in result) {
+        const orderNumber = typeof row.payload.number === 'string' ? ` №${row.payload.number}` : ''
+        if (row.kind === 'order.merge' && result.ignored === 'merge_conflict') {
+          res.orderConflict = `Заказы изменились. Объединение не выполнено. Проверьте счёт${orderNumber}.`
+        } else if (row.kind === 'order.upsert' && row.payload.paymentStatus === 'paid' &&
+                   (result.ignored === 'already_paid' || result.ignored === 'cancelled' || result.ignored === 'stale_payment')) {
+          res.orderConflict = `Сервер отклонил повторную оплату заказа${orderNumber}. Сверьте сумму и способ оплаты.`
+        }
       }
       res.sent++
     } catch (e) {
@@ -73,7 +96,7 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
         nextAttemptAt: now() + backoffMs(attempts),
         blocked: permanent,
       } satisfies Partial<OutboxRow>)
-      blockedEntities.add(row.entityId)
+      for (const entity of entities) blockedEntities.add(entity)
       if (permanent) res.blocked++
       else res.failed++
       if (!err.permanent) {
@@ -91,6 +114,5 @@ export async function retryBlocked(db: LocalDb): Promise<void> {
 }
 
 export async function pendingEntityIds(db: LocalDb): Promise<Set<string>> {
-  const keys = await db.outbox.orderBy('entityId').uniqueKeys()
-  return new Set(keys.map(String))
+  return new Set((await db.outbox.toArray()).flatMap(mutationEntityIds))
 }
