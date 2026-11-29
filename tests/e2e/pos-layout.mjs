@@ -84,7 +84,15 @@ try {
       const columns = await page.locator('.pgrid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
       assert.ok(columns >= 2, 'The product grid should fit at least two columns')
       const ticket = await assertWithinViewport(page.locator('.order-workspace > .ticket'), viewport.width, viewport.height)
-      assert.ok(grid.x + grid.width <= ticket.x, 'The menu and ticket must fit side by side')
+      if (viewport.height > viewport.width) {
+        assert.ok(grid.y + grid.height <= ticket.y + 1, 'The portrait menu must sit above the current order')
+        const actions = page.getByRole('complementary', { name: 'Текущий заказ' })
+        await assertWithinViewport(actions.getByRole('button', { name: /^Оплатить/ }), viewport.width, viewport.height)
+        await assertWithinViewport(actions.getByRole('button', { name: 'Распечатать счёт' }), viewport.width, viewport.height)
+        await assertWithinViewport(page.getByRole('tab', { name: /Напитки/ }), viewport.width, viewport.height)
+      } else {
+        assert.ok(grid.x + grid.width <= ticket.x + 1, 'The landscape menu must sit beside the current order')
+      }
       const fullscreen = page.getByRole('button', { name: 'На весь экран' })
       await fullscreen.click()
       await page.getByRole('button', { name: 'Выйти из полноэкранного режима' }).waitFor()

@@ -284,7 +284,7 @@ async function run() {
       await page.getByLabel('Правка позиции').getByRole('button', { name: 'Готово' }).click()
     }
     await page.evaluate(() => { window.__prints = []; window.print = () => { window.__printed = (window.__printed || 0) + 1; window.__prints.push(document.getElementById('receipt-print-wrapper').outerHTML) } })
-    await page.getByRole('button', { name: 'Кухня' }).last().click()
+    await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
     // после отправки на кухню касса сама возвращается к столам (как в v1)
     await page.getByRole('button', { name: /^Стол 1, занят/ }).waitFor()
     await page.screenshot({ path: `${OUT}/${vp.tag}-04b-tables-busy.png` })
@@ -374,19 +374,44 @@ async function run() {
       await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
       const printedBefore = await page.evaluate(() => window.__printed || 0)
       await page.getByRole('button', { name: 'Оплатить' }).click()
+      check('кухонные блюда явно помечены как неотправленные, быстрая оплата сохраняется',
+        await page.getByText('Эти блюда ещё не отправлены на кухню.').isVisible()
+        && !(await page.getByRole('checkbox', { name: 'Отправить на кухню' }).isChecked()))
       await page.getByRole('checkbox', { name: 'Печатать чек' }).uncheck()
       await page.getByRole('button', { name: 'Оплачено', exact: true }).click()
       await page.getByRole('status').filter({ hasText: /оплачен и закрыт/ }).waitFor()
       await page.waitForTimeout(800)
       check('«С собой» оплачен сразу → закрыт, не висит в «С собой и доставка»', await page.getByText('Нет заказов с собой или с доставкой').count() === 1)
       check('чек выключен, бегунок не выбран → ничего не печатается', (await page.evaluate(() => window.__printed || 0)) - printedBefore === 0)
+
+      await page.getByRole('button', { name: 'Стол 1, свободен', exact: true }).click()
+      await page.getByLabel('Поиск блюда').fill('борщ')
+      await page.locator('.pcard').first().click()
+      await page.getByRole('button', { name: 'Оплатить' }).click()
+      const checkout = page.getByRole('dialog', { name: /^Оплата/ })
+      const tender = checkout.getByRole('textbox', { name: 'Получено наличными' })
+      await tender.fill('1000')
+      check('введённая сумма меньше итога блокирует оплату', await checkout.getByText('Не хватает', { exact: true }).isVisible()
+        && await checkout.getByRole('button', { name: 'Оплачено', exact: true }).isDisabled())
+      await checkout.getByRole('button', { name: 'Без сдачи', exact: true }).click()
+      await checkout.getByRole('checkbox', { name: 'Отправить на кухню' }).check()
+      const sentPaid = page.waitForResponse((response) => {
+        if (!response.url().includes('/rest/v1/rpc/pos_apply_mutation')) return false
+        const mutation = response.request().postDataJSON()
+        return mutation.p_kind === 'order.upsert' && mutation.p_payload?.tableId === '1' && mutation.p_payload?.paymentStatus === 'paid'
+      })
+      await checkout.getByRole('button', { name: 'Оплатить и отправить', exact: true }).click()
+      const payment = (await sentPaid).request().postDataJSON().p_payload
+      await page.getByRole('button', { name: 'Стол 1, свободен', exact: true }).waitFor()
+      check('«Оплатить и отправить» закрывает счёт и отправляет одну мутацию с кухонным статусом', payment.status === 'sent' && !!payment.kitchenSentAt && payment.changeAmount === 0)
+      check('отправка на кухонный экран не включает печать бегунка', (await page.evaluate(() => window.__printed || 0)) === printedBefore)
     }
     if (vp.tag === 'pos-1366') {
       // v3 столы: пречек → «Счёт выдан», объединение, отмена с причиной (аудит)
       const fill = async (n) => {
         await page.getByRole('button', { name: new RegExp(`^Стол ${n},`) }).click()
         await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
-        await page.getByRole('button', { name: 'Кухня' }).last().click()
+        await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
         await page.getByRole('button', { name: new RegExp(`^Стол ${n}, занят`) }).waitFor()
       }
       await fill(2); await fill(6)
@@ -594,7 +619,7 @@ async function run() {
     await page.getByRole('button', { name: /^Стол 1,/ }).click()
     for (let i = 0; i < 2; i++) { await page.locator('.pcard').first().click(); await page.waitForTimeout(150); const dlg = page.getByRole('dialog'); if (await dlg.count()) await dlg.getByRole('button', { name: 'Пюре + Рис' }).first().click() }
     await page.screenshot({ path: `${OUT}/tab-1180-03-order.png` })
-    await page.getByRole('button', { name: 'Кухня' }).last().click()
+    await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
     await page.getByRole('button', { name: /^Стол 1, занят/ }).waitFor()
     await page.getByRole('button', { name: 'Действия: Стол 1' }).click()
     await page.getByRole('menuitem', { name: 'Отменить заказ…' }).click()
