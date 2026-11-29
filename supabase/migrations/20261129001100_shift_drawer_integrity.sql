@@ -161,6 +161,8 @@ declare
   v_id uuid := (p->>'id')::uuid;
   cur public.orders;
   v_paid boolean := coalesce(p->>'paymentStatus' = 'paid', false);
+  drawer_id uuid;
+  v_created_at timestamptz;
   v_closed_at timestamptz;
   res jsonb;
 begin
@@ -190,11 +192,22 @@ begin
     if cur.reopened_at is not null and cur.shift_id is not null then
       p := p || jsonb_build_object('shiftId', cur.shift_id);
     end if;
-    if v_paid and cur.reopened_at is not null and cur.reopen_paid_amount > 0 and cur.shift_id is not null then
-      select s.closed_at into v_closed_at from public.shifts s where s.id = cur.shift_id for no key update;
-      if v_closed_at is not null and coalesce(nullif(p->>'paidAt', '')::timestamptz, clock_timestamp()) >= v_closed_at then
-        return jsonb_build_object('id', v_id, 'ignored', 'reopen_shift_closed', 'status', cur.status);
-      end if;
+  end if;
+
+  if v_paid and not p_legacy then
+    select id into drawer_id from public.shifts where id = nullif(p->>'shiftId', '')::uuid;
+    drawer_id := coalesce(drawer_id, cur.shift_id);
+    v_created_at := coalesce(cur.created_at, nullif(p->>'createdAt', '')::timestamptz, now());
+    -- A shift close and a payment cannot both calculate a snapshot before the other commits.
+    -- All receipt operations take their order lock first and the drawer lock second.
+    select s.closed_at into v_closed_at from public.shifts s
+      where (s.source = 'dev_test') = p_staff.is_test
+        and (s.id = drawer_id or (drawer_id is null and s.opened_at <= v_created_at
+          and (s.closed_at is null or v_created_at < s.closed_at)))
+      order by s.opened_at desc, s.id limit 1 for no key update;
+    if cur.reopened_at is not null and cur.reopen_paid_amount > 0 and v_closed_at is not null
+       and coalesce(nullif(p->>'paidAt', '')::timestamptz, clock_timestamp()) >= v_closed_at then
+      return jsonb_build_object('id', v_id, 'ignored', 'reopen_shift_closed', 'status', cur.status);
     end if;
   end if;
 
