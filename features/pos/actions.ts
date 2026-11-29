@@ -69,8 +69,8 @@ export async function sendToKitchen(db: LocalDb, o: Order): Promise<Order> {
   return saveOrder(db, { ...o, status: 'sent', kitchenSentAt: new Date().toISOString() }, resend ? { resend: true } : {})
 }
 
-/** Оплата закрывает заказ (освобождает стол). Неотправленные кухонные позиции печатаются на кухню вызывающим кодом. */
-export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashReceived: number | null): Promise<Order> {
+/** Оплата освобождает стол. По выбору кассира она также отправляет новый заказ на кухонный экран. */
+export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashReceived: number | null, sendKitchen = false): Promise<Order> {
   const next = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
     const stored = await db.orders.get(o.id)
     if (!isActive(o) || (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null)))) {
@@ -80,7 +80,9 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
     if (requiredMethod && requiredMethod !== method) {
       throw new Error('Используйте способ первой оплаты.')
     }
-    const status = statusAfterPayment({ ...o, status: stored?.status ?? o.status })
+    const currentStatus = stored?.status ?? o.status
+    const status = sendKitchen && currentStatus === 'open' && o.items.some((i) => i.isKitchen)
+      ? 'sent' : statusAfterPayment({ ...o, status: currentStatus })
     return stageOrder(db, {
       ...o,
       paymentStatus: 'paid',
