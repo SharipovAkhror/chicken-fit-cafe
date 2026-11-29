@@ -37,7 +37,7 @@ export type Order = {
   lastEditedAt?: string | null
   createdAt: string
   updatedAt: string
-  source?: 'pos' | 'legacy_rescue'
+  source?: 'pos' | 'legacy_rescue' | 'dev_test'
   dataQuality?: string[]
   /** «Счёт выдан» (пречек напечатан) — синхронизируется через сервер (0013); null — снять отметку */
   precheckAt?: string | null
@@ -46,6 +46,7 @@ export type Order = {
   reopenedAt?: string | null
   reopenPaidAmount?: number | null
   reopenPaidMethod?: PaymentMethod | null
+  reopenRefundShiftId?: string | null
   /** локально: есть ли неотправленные изменения */
   dirty?: boolean
 }
@@ -64,7 +65,7 @@ export type Shift = {
   notes?: string | null
   zSnapshot?: ShiftSummary | null
   version?: number
-  source?: 'pos' | 'legacy_rescue'
+  source?: 'pos' | 'legacy_rescue' | 'dev_test'
   dirty?: boolean
 }
 
@@ -80,6 +81,8 @@ export type ShiftSummary = {
   total_revenue: number
   cash_revenue: number
   click_revenue: number
+  retained_cash?: number
+  refunded_cash?: number
   discount_total: number
   expected_cash: number
   dine_in: number
@@ -143,11 +146,15 @@ export function businessDate(iso: string): string {
 /** Локальный расчёт итогов смены (резерв, когда сервер недоступен). Та же логика, что _shift_summary. */
 export function localShiftSummary(shift: Shift, orders: Order[]): ShiftSummary {
   const end = shift.closedAt ? Date.parse(shift.closedAt) : Date.now()
-  const inShift = orders.filter((o) => o.source !== ('dev_test' as never) &&
+  const scoped = orders.filter((o) => (o.source === 'dev_test') === (shift.source === 'dev_test'))
+  const inShift = scoped.filter((o) =>
     (o.shiftId === shift.id || (!o.shiftId && Date.parse(o.createdAt) >= Date.parse(shift.openedAt) && Date.parse(o.createdAt) < end)))
   const paid = inShift.filter((o) => o.paymentStatus === 'paid' && o.status !== 'cancelled')
   const sum = (l: Order[]) => l.reduce((s, o) => s + o.total, 0)
   const cash = sum(paid.filter((o) => o.paymentMethod === 'cash'))
+  const retainedCash = inShift.reduce((sum, o) => sum + (o.reopenPaidMethod === 'cash' ? prepaidOf(o) : 0), 0)
+  const refundedCash = scoped.reduce((sum, o) => sum +
+    (o.reopenRefundShiftId === shift.id && o.reopenPaidMethod === 'cash' ? prepaidOf(o) : 0), 0)
   const items = new Map<string, { name: string; qty: number; revenue: number }>()
   for (const o of paid) for (const i of o.items) {
     const t = items.get(i.name) ?? { name: i.name, qty: 0, revenue: 0 }
@@ -160,7 +167,9 @@ export function localShiftSummary(shift: Shift, orders: Order[]): ShiftSummary {
     initial_cash: shift.initialCash, counted_cash: shift.countedCash ?? null, orders_count: paid.length,
     opening_cash_verified: !shift.autoWindow || !!shift.openingCashConfirmedAt,
     total_revenue: sum(paid), cash_revenue: cash, click_revenue: sum(paid.filter((o) => o.paymentMethod === 'click_payme')),
-    discount_total: paid.reduce((s, o) => s + (o.discountAmount || 0), 0), expected_cash: shift.initialCash + cash,
+    discount_total: paid.reduce((s, o) => s + (o.discountAmount || 0), 0),
+    retained_cash: retainedCash, refunded_cash: refundedCash,
+    expected_cash: shift.initialCash + cash + retainedCash - refundedCash,
     dine_in: paid.filter((o) => o.type === 'dine_in').length, takeaway: paid.filter((o) => o.type === 'takeaway').length,
     delivery: paid.filter((o) => o.type === 'delivery').length, cancelled_count: inShift.filter((o) => o.status === 'cancelled').length,
     unpaid_open_count: inShift.filter((o) => o.paymentStatus === 'unpaid' && o.status !== 'cancelled').length,

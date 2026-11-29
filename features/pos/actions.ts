@@ -1,7 +1,7 @@
 /** Операции кассы: сначала локально (IndexedDB), затем в outbox. Работают без сети. */
 import { uuidv4 } from '@/domain/ids'
 import { computeTotals, mergeCarts, type CartItem } from '@/domain/cart'
-import { isActive, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
+import { isActive, prepaidOf, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
 import type { LocalDb, MenuItemRow } from '@/data/local-db'
 import { readKitchenTickets, writeKitchenTickets } from '@/data/kitchen'
 import { enqueue, hasPendingMerge, mutationEntityIds } from '@/data/outbox'
@@ -71,10 +71,14 @@ export async function sendToKitchen(db: LocalDb, o: Order): Promise<Order> {
 
 /** Оплата закрывает заказ (освобождает стол). Неотправленные кухонные позиции печатаются на кухню вызывающим кодом. */
 export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashReceived: number | null): Promise<Order> {
-  const next = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+  const next = await db.transaction('rw', db.orders, db.outbox, db.kv, db.shifts, async () => {
     const stored = await db.orders.get(o.id)
     if (!isActive(o) || (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null)))) {
       throw new Error('Заказ уже изменён. Откройте его заново.')
+    }
+    const current = stored ?? o
+    if (prepaidOf(current) > 0 && current.shiftId && (await db.shifts.get(current.shiftId))?.status === 'closed') {
+      throw new Error('Исходная смена закрыта. Подтвердите возврат и оформите новый заказ.')
     }
     const requiredMethod = requiredPaymentMethod(stored ?? o)
     if (requiredMethod && requiredMethod !== method) {
@@ -128,10 +132,13 @@ async function stageCancellation(db: LocalDb, o: Order, reason: string): Promise
   if (!isActive(current) || (current.reopenedAt ?? null) !== (o.reopenedAt ?? null)) {
     throw new Error('Заказ уже изменён. Откройте его заново.')
   }
+  if (prepaidOf(current) > 0 && current.reopenPaidMethod) {
+    throw new Error('Подтвердите возврат гостю в открытой смене.')
+  }
   if (!current.number) { await db.orders.delete(o.id); return }
   const r = reason.trim().slice(0, 200)
   await db.orders.put({ ...current, status: 'cancelled', notes: [current.notes, `Отмена: ${r || 'Без причины'}`].filter(Boolean).join('\n'), updatedAt: new Date().toISOString(), dirty: false })
-  await enqueue(db, 'order.cancel', o.id, { id: o.id, reason: r })
+  await enqueue(db, 'order.cancel', o.id, { id: o.id, reason: r, reopenedAt: current.reopenedAt ?? null })
 }
 
 export async function cancelOrder(db: LocalDb, o: Order, reason: string): Promise<void> {

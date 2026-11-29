@@ -75,6 +75,12 @@ export function ShiftView() {
       if (closed.countedCash !== amount) throw new Error('Shift counted elsewhere')
       await getEngine().sync()
       setReport(null)
+      const confirmed = await db.shifts.get(closed.id)
+      if (confirmed && confirmed.countedCash !== amount) {
+        setError('По этой смене уже записана другая сумма наличных. Проверьте итог смены.')
+        clearForm()
+        return
+      }
       setNotice(await db.outbox.count() ? 'Смена закрыта на этой кассе. Сервер подтвердит итог после синхронизации.' : 'Смена закрыта. Итог доступен для просмотра и печати.')
     } else if (mode === 'opening-cash' || mode === 'reconcile') {
       if (!target) return
@@ -163,6 +169,8 @@ function ReportCard({ report: { summary: s, local } }: { report: Report }) {
       <Line label="Наличные" value={money(s.cash_revenue)} />
       <Line label="Click / Payme" value={money(s.click_revenue)} />
       <Line label="Скидки" value={money(s.discount_total)} />
+      {!!s.retained_cash && <Line label="Наличными до возобновления заказа" value={money(s.retained_cash)} />}
+      {!!s.refunded_cash && <Line label="Возвращено наличными" value={money(s.refunded_cash)} />}
       {s.opening_cash_verified === false
         ? <p className="muted">Остаток и расхождение зависят от размена. Размен не подтверждён.</p>
         : <Line label="Ожидается в кассе" value={money(s.expected_cash)} />}

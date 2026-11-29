@@ -11,6 +11,8 @@ export function PaymentDialog({ order, prepaid = 0, onClose, onPaid, onDiscount 
   order: Order; prepaid?: number; onClose: () => void; onPaid: (m: PaymentMethod, cash: number | null, print: { receipt: boolean; kitchen: boolean }) => Promise<void>; onDiscount?: (percent: number) => void
 }) {
   const { db } = useRuntime()
+  const shiftClosed = useLiveQuery(async () => !!(prepaid && order.shiftId &&
+    (await db.shifts.get(order.shiftId))?.status === 'closed'), [db, order.shiftId, prepaid])
   const [selectedMethod, setMethod] = useState<PaymentMethod>('cash')
   const requiredMethod = requiredPaymentMethod(order)
   const method = requiredMethod ?? selectedMethod
@@ -32,7 +34,7 @@ export function PaymentDialog({ order, prepaid = 0, onClose, onPaid, onDiscount 
   const change = received - toPay
   const presets = [toPay, Math.ceil(toPay / 10000) * 10000, Math.ceil(toPay / 50000) * 50000, Math.ceil(toPay / 100000) * 100000]
     .filter((v, i, a) => v > 0 && a.indexOf(v) === i).slice(0, 4)
-  const ok = toPay === 0 || method === 'click_payme' || cash === '' || received >= toPay
+  const ok = !shiftClosed && (toPay === 0 || method === 'click_payme' || cash === '' || received >= toPay)
   const confirm = async () => {
     if (submitting.current || !ok) return
     submitting.current = true
@@ -107,6 +109,7 @@ export function PaymentDialog({ order, prepaid = 0, onClose, onPaid, onDiscount 
         )}
       </div>
       {error && <p role="alert" className="banner banner-danger mt-2">{error}</p>}
+      {shiftClosed && <p role="status" className="banner banner-warn mt-2">Исходная смена закрыта. Подтвердите возврат через отмену заказа и оформите новый заказ.</p>}
       <button className="btn btn-lg btn-primary w-full mt-2" disabled={!ok || busy} onClick={() => void confirm()}>
         <Check size={20} aria-hidden />Оплачено
       </button>

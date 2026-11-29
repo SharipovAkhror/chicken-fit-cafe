@@ -79,6 +79,7 @@ const signatures = {
   pos_admin_set_pin: ['p_token', 'p_staff_id', 'p_new_pin'],
   pos_admin_logout_everywhere: ['p_token', 'p_staff_id'],
   pos_reopen_order: ['p_token', 'p_order_id', 'p_reason'],
+  pos_refund_reopened_order: ['p_token', 'p_order_id', 'p_reopened_at', 'p_reason'],
   pos_photo_ticket: ['p_token', 'p_ext'],
   pos_photo_release: ['p_token', 'p_url'],
   pos_roll_shift: ['p_token'],
@@ -183,8 +184,10 @@ const server = createServer(async (req, res) => {
 
 await new Promise((resolve, reject) => server.listen(3101, host, resolve).once('error', reject))
 const nextCli = join(root, 'node_modules', 'next', 'dist', 'bin', 'next')
+const revision = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).stdout?.trim()
 const childOptions = { cwd: root, stdio: 'inherit', windowsHide: true, env: {
   ...process.env, CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_TELEMETRY_DISABLED: '1',
+  NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION: revision || '',
   NEXT_PUBLIC_SUPABASE_URL: rpcOrigin, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_local_preview',
 } }
 const build = spawn(process.execPath, [nextCli, 'build'], childOptions)

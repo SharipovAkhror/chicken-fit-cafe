@@ -76,6 +76,12 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
         const orderNumber = typeof row.payload.number === 'string' ? ` №${row.payload.number}` : ''
         if (row.kind === 'order.merge' && result.ignored === 'merge_conflict') {
           res.orderConflict = `Заказы изменились. Объединение не выполнено. Проверьте счёт${orderNumber}.`
+        } else if (row.kind === 'order.cancel' && (result.ignored === 'stale_cancel' || result.ignored === 'refund_required')) {
+          res.orderConflict = 'Заказ успели возобновить. Отмена отклонена. Откройте заказ и проверьте оплату.'
+        } else if (row.kind === 'order.upsert' && result.ignored === 'reopen_shift_closed') {
+          res.orderConflict = `Оплата заказа${orderNumber} не принята. Исходная смена закрыта. Сверьте расчёт.`
+        } else if (row.kind === 'shift.upsert' && result.ignored === 'shift_count_conflict') {
+          res.orderConflict = 'По этой смене уже записана другая сумма наличных. Проверьте итог смены.'
         } else if (row.kind === 'order.upsert' && row.payload.paymentStatus === 'paid' &&
                    (result.ignored === 'already_paid' || result.ignored === 'cancelled' || result.ignored === 'stale_payment')) {
           res.orderConflict = `Сервер отклонил повторную оплату заказа${orderNumber}. Сверьте сумму и способ оплаты.`

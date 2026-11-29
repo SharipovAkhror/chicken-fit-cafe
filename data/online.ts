@@ -48,3 +48,9 @@ export type ReopenResult = { order: Record<string, unknown> } | { error: 'not_fo
 /** Причина необязательна: пустую сервер пишет как «Без причины». */
 export const reopenOrderOnline = (token: string, orderId: string, reason: string) =>
   rpc<ReopenResult>('pos_reopen_order', { p_token: token, p_order_id: orderId, p_reason: reason.trim() })
+
+type RefundResult = { order: Record<string, unknown> } | { error: 'not_found' | 'receipt_changed' | 'shift_closed' | 'forbidden' }
+export const confirmReopenRefundOnline = (token: string, orderId: string, reopenedAt: string, reason: string) =>
+  rpc<RefundResult>('pos_refund_reopened_order', {
+    p_token: token, p_order_id: orderId, p_reopened_at: reopenedAt, p_reason: reason.trim(),
+  })
