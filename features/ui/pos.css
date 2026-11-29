@@ -623,7 +623,7 @@
 .pos .kitchen-lane-title { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 2px solid color-mix(in srgb, var(--stage) 55%, var(--border)); font-size: 18px; font-weight: 700; }
 .pos .kitchen-lane-title svg { color: var(--stage); }
 .pos .kitchen-lane-empty { padding: 14px 0; color: var(--muted); }
-.pos .kitchen-tickets { display: grid; gap: 12px; align-items: start; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); }
+.pos .kitchen-tickets { display: grid; gap: 12px; align-items: start; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); }
 .pos .kitchen-ticket { min-width: 0; padding: 16px 14px 14px; border-top: 4px solid var(--stage); display: grid; gap: 14px; animation: pos-appear var(--t-slow) var(--ease-out); }
 .pos .kitchen-ticket-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 7px; }
 .pos .kitchen-ticket-head h3 { font-size: 28px; font-weight: 750; line-height: 1.06; }
