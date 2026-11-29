@@ -1,7 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { Delete, Minus, Plus, Trash2, Undo2 } from 'lucide-react'
-import { MAX_GRAMS, MAX_QTY, baseName, gramsOf, isPriceOverridden, lineTotal, weighLine, type CartItem } from '@/domain/cart'
+import { MAX_GRAMS, MAX_QTY, baseName, gramsOf, isPriceOverridden, lineTotal, weighLine, type CartItem, type WeightEntry } from '@/domain/cart'
 import { NAME_MAX, normalizeName, validateProduct, type ExistingItem } from '@/domain/product-form'
 import { formatUZS } from '@/domain/money'
 import { KIND_LABEL, optionsNote, type ProductKind, type ProductOptions } from '@/domain/product'
@@ -88,19 +88,21 @@ export function FieldPad({ fields, active, onActive, onInput, onEnter }: {
 }
 
 /** Весовой товар: сразу ввод граммов вручную, цена считается на лету. Можно ввести сумму — граммы посчитаются. */
-export function WeightAdd({ name, pricePerKg, opts, onClose, onAdd }: {
-  name: string; pricePerKg: number; opts: ProductOptions; onClose: () => void
-  onAdd: (r: { grams: number; price: number; note: string; variant: string | null }) => void
+export function WeightAdd({ name, pricePerKg, opts, presets, onClose, onAdd }: {
+  name: string; pricePerKg: number; opts: ProductOptions; presets: number[]; onClose: () => void
+  onAdd: (r: { grams: number; price: number; note: string; variant: string | null; weightEntry: WeightEntry }) => void
 }) {
   const [active, setActive] = useState<'grams' | 'sum'>('grams')
   const [v, setV] = useState({ grams: '', sum: '' })
   const [variant, setVariant] = useState<string | null>(opts.variants?.[0] ?? null)
   const [extras, setExtras] = useState<string[]>([])
+  const [weightEntry, setWeightEntry] = useState<WeightEntry>('manual')
   const rawGrams = active === 'grams' ? Number(v.grams || 0) : Math.round((Number(v.sum || 0) * 1000) / pricePerKg)
   const tooMuch = rawGrams > MAX_GRAMS
   const grams = tooMuch ? 0 : rawGrams
   const price = active === 'grams' ? Math.round((grams * pricePerKg) / 1000) : tooMuch ? 0 : Number(v.sum || 0)
-  const add = () => { if (grams > 0 && !tooMuch) onAdd({ grams, price, note: optionsNote(variant, extras), variant }) }
+  const add = () => { if (grams > 0 && !tooMuch) onAdd({ grams, price, note: optionsNote(variant, extras), variant, weightEntry }) }
+  const quick = [...new Set([...presets, 300, 500, 1000])].slice(0, 3)
   const fields: PadField[] = [
     { key: 'grams', label: 'Вес', value: active === 'grams' ? v.grams : grams ? String(grams) : '', suffix: 'г' },
     { key: 'sum', label: 'Сумма', value: active === 'sum' ? v.sum : price ? String(price) : '', suffix: 'сум' },
@@ -108,17 +110,18 @@ export function WeightAdd({ name, pricePerKg, opts, onClose, onAdd }: {
   return (
     <Modal title={name} onClose={onClose} width={480}>
       <Variants opts={opts} variant={variant} setVariant={setVariant} extras={extras} setExtras={setExtras} />
+      <div className="grid grid-cols-3 gap-2 mb-3" aria-label={presets.length ? 'Частые веса' : 'Быстрый вес'} role="group">
+        {quick.map((g) => (
+          <button key={g} type="button" className="btn" aria-pressed={weightEntry === 'preset' && grams === g}
+            onClick={() => { setWeightEntry('preset'); setActive('grams'); setV({ grams: String(g), sum: '' }) }}>
+            {g % 1000 === 0 ? `${g / 1000} кг` : `${formatUZS(g)} г`}
+          </button>
+        ))}
+      </div>
       <FieldPad fields={fields} active={active} onEnter={add}
         onActive={(k) => { setActive(k as 'grams' | 'sum'); setV({ grams: grams ? String(grams) : '', sum: price ? String(price) : '' }) }}
-        onInput={(k, val) => setV((o) => ({ ...o, [k]: val }))} />
-      <div className="flex items-center justify-between gap-2 mt-2">
-        <span className="muted text-sm">{formatUZS(pricePerKg)} сум за 1 кг</span>
-        <div className="flex gap-1" aria-label="Быстрый вес">
-          {[300, 500, 1000].map((g) => (
-            <button key={g} type="button" className="btn btn-ghost btn-sm" onClick={() => { setActive('grams'); setV({ grams: String(g), sum: '' }) }}>{g >= 1000 ? `${g / 1000} кг` : `${g} г`}</button>
-          ))}
-        </div>
-      </div>
+        onInput={(k, val) => { setWeightEntry(k === 'sum' ? 'amount' : 'manual'); setV((o) => ({ ...o, [k]: val })) }} />
+      <p className="muted text-sm mt-2">{formatUZS(pricePerKg)} сум за 1 кг</p>
       <button className="btn btn-lg btn-primary w-full mt-3" disabled={grams <= 0} onClick={add}>
         {tooMuch ? `Слишком много — максимум ${MAX_GRAMS / 1000} кг` : grams > 0 ? `Добавить · ${formatUZS(price)} сум` : 'Введите вес'}
       </button>
@@ -147,7 +150,7 @@ export function LinePanel({ line, onChange, onRemove, onClose }: { line: CartIte
     if ((k === 'grams' && n > MAX_GRAMS) || (k === 'qty' && n > MAX_QTY)) { setTxt(String(k === 'grams' ? MAX_GRAMS : MAX_QTY)); return input(k, String(k === 'grams' ? MAX_GRAMS : MAX_QTY)) }
     if (weighted) {
       const next = weighLine(line, k === 'grams' ? { grams: n } : k === 'sum' ? { sum: n } : { pricePerKg: n })
-      if (gramsOf(next) > 0) onChange(next) // вес не может стать 0 — ждём следующую цифру
+      if (gramsOf(next) > 0) onChange(gramsOf(next) !== gramsOf(line) ? { ...next, weightEdited: true } : next)
     }
     else onChange(k === 'qty' ? { ...line, qty: n } : { ...line, price: n })
   }

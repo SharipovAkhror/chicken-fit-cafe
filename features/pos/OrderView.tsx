@@ -1,6 +1,8 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import type { LocalDb } from '@/data/local-db'
+import { hasPendingMerge } from '@/data/outbox'
 import { ArrowLeft, ArrowRightLeft, Ban, CheckCircle2, ChefHat, Clock3, Flame, HandPlatter, Minus, MoreHorizontal, Plus, PlusCircle, Printer, ReceiptText, RotateCcw, Search, ShoppingBasket, StickyNote, X } from 'lucide-react'
 import { addItem, baseName, cartCount, gramsOf, isPriceOverridden, lineTotal, setQty, updateLine } from '@/domain/cart'
 import { PAYMENT_LABEL, TYPE_LABEL, amountDue, displayStatus, isActive, isClosed, prepaidOf, type Order, type PaymentMethod } from '@/domain/order'
@@ -22,6 +24,7 @@ import { CancelOrderDialog, ReopenOrderDialog } from './OrderActions'
 import { TopDishes, useNow } from './Insights'
 import { toast } from './toast'
 import { daySales, dayOf, durationLabel, timerTone, type TopItem } from '@/domain/metrics'
+import { preferredWeights } from '@/domain/weight-presets'
 
 const NO_ORDERS: Order[] = []
 
@@ -59,6 +62,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   const tables = useTables()
   const active = useActiveOrders() ?? NO_ORDERS
   const [order, setOrder] = useState<Order>(initial)
+  const pendingMerge = useLiveQuery(() => hasPendingMerge(db, order.id), [db, order.id], false)
   const [catSel, setCat] = useState<string | null>(null)
   const cat = catSel ?? menu?.categories[0]?.id ?? null
   const [q, setQ] = useState('')
@@ -290,13 +294,14 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
         </div>
         {prepaid > 0 && !locked && <div className="flex justify-between text-sm"><span className="muted">Ранее оплачено</span><span>{formatUZS(prepaid)} · {due >= 0 ? `к доплате ${formatUZS(due)}` : `вернуть ${formatUZS(-due)}`}</span></div>}
         {order.number && <OrderAuthorship order={order} />}
+        {pendingMerge && <div className="banner banner-warn" role="status">Объединение синхронизируется. Дождитесь подтверждения перед оплатой.</div>}
         {!locked ? (
           <>
             <div className="grid grid-cols-2 gap-2">
               <button className="btn btn-lg" disabled={!order.items.length} onClick={toKitchen}><ChefHat size={20} />Кухня</button>
               <button className="btn btn-lg" disabled={!order.items.length} onClick={precheck}><Printer size={20} />Пречек</button>
             </div>
-            <button className="btn btn-xl btn-primary" disabled={!order.items.length} onClick={() => setPaying(true)}>
+            <button className="btn btn-xl btn-primary" disabled={!order.items.length || pendingMerge} onClick={() => setPaying(true)}>
               <span>Оплатить</span>{order.items.length > 0 && <span className="btn-xl-sum">{formatUZS(prepaid ? Math.max(0, due) : order.total)} сум</span>}
             </button>
           </>
@@ -367,16 +372,18 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
       )}
       {(!compact || sheet) && ticket}
 
-      {paying && (
+      {paying && !pendingMerge && (
         <PaymentDialog order={order} prepaid={prepaid} onClose={() => setPaying(false)} onPaid={onPaid}
           onDiscount={(p) => update(withTotals(order, order.items, p))} />
       )}
       {compact && editLine && <Modal title="Позиция" onClose={() => setLineIdx(null)}>{editor}</Modal>}
       {wItem && (
-        <WeightAdd name={wBase} pricePerKg={wPpk} opts={wOpts} onClose={() => setPending(null)} onAdd={(r) => {
+        <WeightAdd name={wBase} pricePerKg={wPpk} opts={wOpts}
+          presets={preferredWeights(active, wItem.id, now - 3 * 86400_000)} onClose={() => setPending(null)} onAdd={(r) => {
           const v = r.variant ? ` ${r.variant}` : ''
           const extrasNote = r.note.split(' · ').filter((x) => x && x !== r.variant).join(' · ')
-          add({ id: wItem.id, name: `${wBase}${v} ${r.grams} г`, price: r.price, originalPrice: r.price, weightKg: r.grams / 1000, pricePerKg: wPpk, listPricePerKg: wPpk, category: wItem.categoryId ?? undefined, isKitchen: wItem.isKitchen ?? true, notes: extrasNote || undefined })
+          add({ id: wItem.id, name: `${wBase}${v} ${r.grams} г`, price: r.price, originalPrice: r.price, weightKg: r.grams / 1000, weightEntry: r.weightEntry,
+            pricePerKg: wPpk, listPricePerKg: wPpk, category: wItem.categoryId ?? undefined, isKitchen: wItem.isKitchen ?? true, notes: extrasNote || undefined })
           setPending(null)
         }} />
       )}

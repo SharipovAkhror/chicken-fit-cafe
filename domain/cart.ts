@@ -4,6 +4,7 @@
 import { roundUZS } from './money'
 
 export type GarnishIngredient = { ingredient: string; percent: number; grams?: number }
+export type WeightEntry = 'manual' | 'amount' | 'preset'
 
 export type CartItem = {
   /** id позиции меню или уникальный id микса */
@@ -18,6 +19,8 @@ export type CartItem = {
   notes?: string
   garnishMix?: GarnishIngredient[]
   weightKg?: number
+  weightEntry?: WeightEntry
+  weightEdited?: boolean
   /** цена за кг в этой позиции (может быть изменена кассиром) */
   pricePerKg?: number
   /** цена за кг по меню — для расчёта originalPrice весовой позиции */

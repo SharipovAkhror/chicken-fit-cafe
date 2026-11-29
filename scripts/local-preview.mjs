@@ -88,6 +88,7 @@ const signatures = {
   pos_debt_apply: ['p_token', 'p_entry_id', 'p_debt_id', 'p_kind', 'p_amount', 'p_name', 'p_phone'],
   report_shift: ['p_token', 'p_shift_id'],
   report_sales: ['p_token', 'p_from', 'p_to'],
+  report_service_patterns: ['p_token', 'p_from', 'p_to'],
   rescue_store_snapshot: ['p_snapshot'],
   rescue_save_report: ['p_token', 'p_sha256', 'p_report'],
   rescue_verify: ['p_token'],
