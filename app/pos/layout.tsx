@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   openGraph: { title: 'Касса · Chicken Fit', description: 'Рабочий экран сотрудников кафе Chicken Fit.', type: 'website' },
   appleWebApp: { capable: true, title: 'Касса', statusBarStyle: 'default' },
 }
-export const viewport: Viewport = { themeColor: '#F0F2F4', width: 'device-width', initialScale: 1 }
+export const viewport: Viewport = { themeColor: '#F7F2E8', width: 'device-width', initialScale: 1 }
 
 export default function PosLayout({ children }: { children: React.ReactNode }) {
   return <div className="select-none">{children}</div>

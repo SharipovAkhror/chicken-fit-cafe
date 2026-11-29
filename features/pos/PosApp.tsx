@@ -1,8 +1,8 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { LayoutGrid, ChefHat, Wallet, BarChart3, LogOut, History, BookOpen, Menu, Settings, NotebookPen } from 'lucide-react'
+import { LayoutGrid, ChefHat, CalendarClock, ChartNoAxesColumnIncreasing, LogOut, ListOrdered, Utensils, Menu, Settings, NotebookPen } from 'lucide-react'
 import { useRuntime, useTheme, RuntimeProvider } from '@/features/app/runtime'
-import { isActive, type Order } from '@/domain/order'
+import { isActive, isKitchenVisible, type Order } from '@/domain/order'
 import { KitchenView } from '@/features/kitchen/KitchenView'
 import { useRescueImport } from '@/features/rescue/useRescueImport'
 import { RescueBanner } from '@/features/rescue/RescuePanel'
@@ -112,18 +112,20 @@ function PosApp() {
   const go = (t: Tab) => { setTab(t); setCurrent(null); setMore(false) }
   const tabs: Array<{ id: Tab; label: string; icon: React.ReactNode; show: boolean; primary?: boolean }> = [
     { id: 'tables', label: 'Столы', icon: <LayoutGrid size={22} />, show: role !== 'kitchen', primary: true },
-    { id: 'history', label: 'Заказы', icon: <History size={22} />, show: role !== 'kitchen', primary: true },
     { id: 'kitchen', label: 'Кухня', icon: <ChefHat size={22} />, show: true, primary: true },
-    { id: 'menu', label: 'Меню', icon: <BookOpen size={22} />, show: role !== 'kitchen' },
-    { id: 'shift', label: 'Смена', icon: <Wallet size={22} />, show: role !== 'kitchen', primary: true },
-    { id: 'reports', label: 'Отчёты', icon: <BarChart3 size={22} />, show: isAdmin },
+    { id: 'history', label: 'Заказы', icon: <ListOrdered size={22} />, show: role !== 'kitchen', primary: true },
+    { id: 'shift', label: 'Смена', icon: <CalendarClock size={22} />, show: role !== 'kitchen', primary: true },
+    { id: 'menu', label: 'Меню', icon: <Utensils size={22} />, show: role !== 'kitchen' },
+    { id: 'reports', label: 'Отчёты', icon: <ChartNoAxesColumnIncreasing size={22} />, show: isAdmin },
     { id: 'debts', label: 'Долги', icon: <NotebookPen size={22} />, show: role !== 'kitchen' },
     { id: 'settings', label: 'Настройки', icon: <Settings size={22} />, show: true },
   ]
   const shown = tabs.filter((t) => t.show)
+  const kitchenOrders = orders.filter((order) => isKitchenVisible(order) && order.items.some((item) => item.isKitchen)).length
   const navBtn = (t: (typeof tabs)[number]) => (
     <button key={t.id} className="rail-btn" aria-current={tab === t.id && !current ? 'page' : undefined} onClick={() => go(t.id)}>
-      {t.icon}<span>{t.label}</span>
+      {t.icon}<span className="rail-label">{t.label}</span>
+      {t.id === 'kitchen' && kitchenOrders > 0 && <span className="rail-count" aria-hidden>{kitchenOrders}</span>}
     </button>
   )
   const bottom = shown.length > 5 ? shown.filter((t) => t.primary) : shown
@@ -138,10 +140,9 @@ function PosApp() {
         <nav className="app-rail" aria-label="Разделы">
           <img src="/pos-mark.svg" alt="Chicken Fit" width={40} height={40} className="rail-logo" />
           <div className="rail-items">{shown.map(navBtn)}</div>
-          <button className="rail-user" onClick={logout} title="Выйти" aria-label={`Выйти (${session?.staff.name})`}>
-            <span className="avatar" aria-hidden>{session?.staff.name?.slice(0, 1).toUpperCase()}</span>
-            <span className="rail-user-name">{session?.staff.name}</span>
-            <LogOut size={16} aria-hidden />
+          <button className="rail-user" onClick={logout} title={session?.staff.name} aria-label={`Выйти (${session?.staff.name})`}>
+            <LogOut size={20} aria-hidden />
+            <span>Выйти</span>
           </button>
         </nav>
       )}
@@ -183,7 +184,10 @@ function PosApp() {
         {more && (
           <div className="scrim" onClick={() => setMore(false)}>
             <div className="dialog" style={{ maxWidth: 420 }} role="menu" aria-label="Ещё разделы" onClick={(e) => e.stopPropagation()}>
-              <div className="grid gap-2">{extra.map((t) => <button key={t.id} role="menuitem" className="btn btn-lg justify-start" onClick={() => go(t.id)}>{t.icon}{t.label}</button>)}</div>
+              <div className="grid gap-2">
+                {extra.map((t) => <button key={t.id} role="menuitem" className="btn btn-lg justify-start" onClick={() => go(t.id)}>{t.icon}{t.label}</button>)}
+                <button role="menuitem" className="btn btn-lg justify-start" onClick={logout}><LogOut size={20} aria-hidden />Выйти</button>
+              </div>
             </div>
           </div>
         )}
