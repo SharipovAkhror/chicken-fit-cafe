@@ -167,16 +167,18 @@ function RevenueBreakdown({ data }: { data: Sales }) {
   const dishes = data.by_item.reduce((sum, item) => sum + item.net, 0)
   const difference = revenue - (dishes + delivery + unallocated)
   return (
-    <details className={`panel ${styles.breakdown}`}>
-      <summary className="font-bold">Как сходится выручка</summary>
-      <dl className={styles.counts}>
-        <div><dt>Блюда после скидок</dt><dd>{formatUZS(dishes)} сум</dd></div>
-        <div><dt>Доставка</dt><dd>{formatUZS(delivery)} сум</dd></div>
-        <div><dt>Без детализации по блюдам</dt><dd>{formatUZS(unallocated)} сум</dd></div>
-        <div><dt>Выручка в отчёте</dt><dd>{formatUZS(revenue)} сум</dd></div>
-      </dl>
+    <>
+      <details className={`panel ${styles.breakdown}`}>
+        <summary className="font-bold">Как сходится выручка</summary>
+        <dl className={styles.counts}>
+          <div><dt>Блюда после скидок</dt><dd>{formatUZS(dishes)} сум</dd></div>
+          <div><dt>Доставка</dt><dd>{formatUZS(delivery)} сум</dd></div>
+          <div><dt>Без детализации по блюдам</dt><dd>{formatUZS(unallocated)} сум</dd></div>
+          <div><dt>Выручка в отчёте</dt><dd>{formatUZS(revenue)} сум</dd></div>
+        </dl>
+      </details>
       {difference !== 0 && <p role="alert" className="banner banner-warn">Разница {formatUZS(difference)} сум. Сверьте заказы за этот период.</p>}
-    </details>
+    </>
   )
 }
 

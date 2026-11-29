@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Cloud, RefreshCw } from 'lucide-react'
 import type { MutationKind } from '@/data/local-db'
-import { mutationEntityIds } from '@/data/outbox'
+import { mutationEntityIds, retryBlocked } from '@/data/outbox'
 import { getEngine, useRuntime, useSyncState } from '@/features/app/runtime'
 import styles from './DataHealth.module.css'
 
@@ -38,12 +38,13 @@ export function DataHealth() {
     return { drafts, areas, pending: queue.length, blocked: queue.filter((row) => row.blocked).length }
   }), [db])
 
-  async function checkConnection() {
+  async function checkConnection(retry = false) {
     setChecking(true)
     setChecked('')
     const engine = getEngine()
     const previous = engine.getState().lastSyncAt
     try {
+      if (retry) await retryBlocked(db)
       await engine.sync()
       const state = engine.getState()
       if (state.lastError || !state.lastSyncAt) setChecked('Ответ сервера пока не подтверждён.')
@@ -62,6 +63,7 @@ export function DataHealth() {
           <RefreshCw size={18} aria-hidden />{checking ? 'Проверяем…' : 'Проверить связь'}
         </button>
       </div>
+      <p>{!sync.configured ? 'Сервер не настроен.' : !sync.online || sync.lastError ? 'Связь с сервером не подтверждена.' : sync.lastSyncAt ? 'Сервер доступен.' : 'Ожидаем связь с сервером.'}</p>
       <p className="muted">{sync.lastSyncAt ? `Последний ответ сервера по Самарканду · ${time.format(new Date(sync.lastSyncAt))}` : 'Ответ сервера в этом сеансе пока не получен.'}</p>
       {process.env.NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION && <small className="muted">Тестовая сборка {process.env.NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION}</small>}
       {checked && <p role="status" className="muted">{checked}</p>}
@@ -77,7 +79,10 @@ export function DataHealth() {
             <tr key={area}><th scope="row">{area}</th><td className="num">{counts.waiting}</td><td className="num">{counts.blocked}</td></tr>
           ))}</tbody>
         </table>}
-        {summary.blocked > 0 && <p className="banner banner-warn">Скачайте резервную копию перед исправлением записей.</p>}
+        {summary.blocked > 0 && <div className="banner banner-warn flex flex-wrap items-center gap-2">
+          <p className="flex-1">Скачайте резервную копию перед исправлением записей. После исправления повторите отправку.</p>
+          <button type="button" className="btn" disabled={!sync.configured || sync.syncing || checking} onClick={() => void checkConnection(true)}>Повторить отправку</button>
+        </div>}
       </>}
     </section>
   )
