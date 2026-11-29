@@ -17,8 +17,7 @@ npm run test:pg           # импорт legacy-фикстуры через pos_
 Локальный Postgres 17 — см. [`setup.md`](setup.md#тесты). В CI то же делает job `migrations`.
 
 ## Применение в прод (Supabase `ikvontqurgzopdmsdmla`)
-История в прод-БД (`supabase_migrations.schema_migrations`) совпадает с файлами репозитория: версия = префикс имени файла,
-имя = остаток (выровнена 04.10.2026). Стандартный путь — Supabase CLI:
+При сверке `supabase_migrations.schema_migrations` с репозиторием используйте префикс имени файла как версию, а остаток как имя миграции. Историю выровняли 04.10.2026. Перед новым релизом проверьте её через Supabase CLI:
 ```bash
 npx supabase login                                        # или SUPABASE_ACCESS_TOKEN
 npx supabase link --project-ref ikvontqurgzopdmsdmla      # спросит пароль БД (Project Settings → Database)
@@ -59,6 +58,8 @@ psql "$DATABASE_URL" -c "insert into supabase_migrations.schema_migrations(versi
 | 0013 | `20261005000300_order_controls` | `order.cancel` (без PIN, причина по желанию), `pos_reopen_order` (без PIN), `precheck_at`, защита от двойной оплаты | применена 07.10.2026 |
 | 0014 | `20261005000400_public_menu` | `public_menu()` для гостевого меню | применена 07.10.2026 |
 | 0015 | `20261025000100_pins_devices` | смена PIN админом (`pos_admin_staff`, `pos_admin_set_pin`), общий лимит входа, `pos_devices` + отметка «кто/устройство» на заказах | применена 25.10.2026 |
+| 0016 | `20261026000100_session_revoke` | отзыв сессий при смене PIN, выход со всех устройств | применение зафиксировано в [PR #19](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/19) |
+| 0017 | `20261031000100_line_sanity` | ограничения количества, веса и сумм в заказах | файл включён в [PR #23](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/23); подтверждение применения см. в `schema_migrations` |
 
 ## История применения в прод
 | Дата (UTC+5) | Миграции | Как | Примечание |

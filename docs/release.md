@@ -37,6 +37,9 @@
 - **Данные устройства:** IndexedDB `cf2` и ключи v1 в localStorage не удаляются; `/backup` даёт JSON-копию.
 
 ## Журнал прод-деплоев
+
+На 29.11.2026 последний успешный Production-деплой в GitHub Deployments соответствует коммиту `1b1ae83`. [CI для этого коммита](https://github.com/SharipovAkhror/chicken-fit-cafe/actions/runs/41222048190) прошёл. Коммит `8a2b020` из [черновика PR #24](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/24) опубликован как Preview.
+
 | Дата (UTC+5) | Коммит | Деплой | Что |
 |---|---|---|---|
 | 03.10.2026 | `74ab3bb` | `dpl_BrqYthiJSCDCiYwdgECR7sdL9JJZ` | v2.0 (переход с v1; v1 — `dpl_DtNZzsEdt2aSZUtMJ9pT7aH8Vayj`, тег `pre-v2`) |
@@ -48,6 +51,8 @@
 | 04.10.2026 15:20 | `ceac3c6` | `dpl_H2dsGiR13Mym5giz8xh1owHFz5bi` (`chicken-fit-cafe-pgglekcnx-…vercel.app`) | fix: оплата закрывает заказ и освобождает стол; печать только по выбору; метрики чека v1. Без миграций. Откат → `d403800` (`dpl_9P2KGDskBYftHEuscq7uqJhoS2mv`) |
 | 04.10.2026 15:23 | `49161e0` | `dpl_AZKD6asHkNdKfPLC86XczNPEqxyk` (`chicken-fit-cafe-hzrkdo355-…vercel.app`) | только docs (запись деплоя `ceac3c6`) |
 | 07.10.2026 23:45 | `063b559` (PR #14 `ux/v3` → main, merge commit) | `dpl_4UXbrK3NmP8GCDY8orR1QM9H6XvH` (`chicken-fit-cafe-isllgfam5-…vercel.app`) | v3: редизайн кассы, показатели зала, состояния и таймеры столов, отмена/возобновление без PIN, фото блюд в Storage, гостевое меню из БД; fix чека 80 мм (`68601c0`, по центру ленты). Миграции 0011–0014 применены до мержа (23:42). Закрыты #6 #8 #9 #10 #11 #12. Бэкап перед деплоем — схема `backup_20261007` в прод-БД. Сверка после деплоя: 383 заказа, 33 379 770 сум, 1119 позиций — совпадает; тестовые чеки отрендерены с CSS прода (`receipt-render.mjs`): 72 мм по центру листа 80 мм, правая колонка не обрезана. Откат → `dpl_AZKD6asHkNdKfPLC86XczNPEqxyk` |
+| 27.10.2026 16:06 | `6d9fc61` | [Vercel](https://vercel.com/akhrors-projects-fc8c3afa/chicken-fit-cafe/DXerkdK4i1o8qio2qeGEPU1rmWQp) | PR #22 вернул простой сценарий смены и сохранил отзыв сессий |
+| 31.10.2026 21:56 | `1b1ae83` | [Vercel](https://vercel.com/akhrors-projects-fc8c3afa/chicken-fit-cafe/ABvgcox6vobA4goGvVYjiDurjUd2) | PR #23 добавил ограничения веса и количества и удаление застрявшего несинхронизированного заказа |
 
 ## Перенос с v1 (выполнен 03.10.2026; путь спасения остаётся в коде)
 При открытии v2 на устройстве со старыми данными снимок localStorage уходит в IndexedDB и на сервер, после входа — импорт

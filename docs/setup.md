@@ -1,16 +1,30 @@
 # Установка, окружения, тесты
 
+## С нуля (Windows, PowerShell)
+
+Установите Git и Node.js 24. Перейдите в каталог, где хотите создать новую копию проекта, и выполните:
+
+```powershell
+git clone https://github.com/SharipovAkhror/chicken-fit-cafe.git
+Set-Location chicken-fit-cafe
+node --version
+npm.cmd ci
+npm.cmd run check
+npm.cmd run dev
+```
+
+Касса откроется по адресу `http://localhost:3000/pos`. Для локальной разработки оставьте переменные Supabase незаданными. Если существующая копия проекта настроена на рабочий Supabase, для экспериментов используйте отдельную копию без `.env.local` и без переменных рабочего проекта в окружении процесса.
+
 ## С нуля (macOS / Linux)
 ```bash
 git clone https://github.com/SharipovAkhror/chicken-fit-cafe.git && cd chicken-fit-cafe
 nvm install && nvm use          # Node 24 (.nvmrc; package.json engines 24.x; так же в CI и Vercel)
 npm ci
-cp .env.example .env.local      # заполнить, см. ниже; без него касса работает в режиме «Только локально»
 npm run dev                     # http://localhost:3000/pos
 npm run check                   # lint (0 warnings) + typecheck + unit + build
 ```
-Внимание: с реальными значениями в `.env.local` локальная касса пишет в **прод-БД**. Для экспериментов —
-тестовый сотрудник ([`operations.md`](operations.md#тестовый-сотрудник)) или пустой `.env.local`.
+
+По умолчанию касса работает в режиме «Только локально». Для подключения к нужному проекту Supabase используйте `.env.example` как шаблон для `.env.local`. С настройками рабочего Supabase локальная касса пишет в рабочую БД. Для согласованной проверки на ней используйте [тестового сотрудника](operations.md#тестовый-сотрудник).
 
 CLI (по необходимости, вход под аккаунтом владельца): `gh auth login`, `npm i -g vercel && vercel login`,
 Supabase CLI (`brew install supabase/tap/supabase` или `npx supabase`) + `supabase login`, `psql` 17.
@@ -24,7 +38,9 @@ Supabase CLI (`brew install supabase/tap/supabase` или `npx supabase`) + `sup
 |---|---|---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | Vercel Production; `.env.local` | адрес проекта Supabase (касса, keepalive, гостевое меню) | Supabase → Project Settings → Data API (Project URL) |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Vercel Production; `.env.local` | публичный ключ клиента (доступ ограничен RLS + RPC) | Supabase → Project Settings → API Keys → Publishable key |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | не задана | гостевое меню читает меню из БД, только если задана; иначе `content/menu.json` (issue #8) | Supabase → API Keys (legacy anon) |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | локально, при необходимости | резервный ключ гостевого меню при отсутствии publishable key | Supabase → API Keys (legacy anon) |
+
+Гостевое меню читает данные через `public_menu` при наличии URL и ключа. Если подключение отсутствует, запрос завершился ошибкой или вернул пустой результат, используется `content/menu.json`.
 
 - **Preview (Vercel):** те же два имени привязаны к удалённой ветке `rebuild/v2`, т. е. фактически не заданы → превью работает
   «Только локально» (issue #13). Превью-URL закрыты Vercel Authentication (SSO), прод-домен открыт.
