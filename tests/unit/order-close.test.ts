@@ -67,6 +67,25 @@ describe('pay() в IndexedDB + outbox', () => {
     expect(isKitchenVisible(paid)).toBe(true)
   })
 
+  it('отправка вместе с оплатой закрывает счёт и сохраняет кухонный заказ одной мутацией', async () => {
+    const paid = await pay(db, base(), 'cash', 50000, true)
+    expect(isActive(paid)).toBe(false)
+    expect(isKitchenVisible(paid)).toBe(true)
+    expect(paid.changeAmount).toBe(5000)
+    expect(await db.orders.get(paid.id)).toEqual(paid)
+    expect(await db.outbox.toArray()).toMatchObject([{ kind: 'order.upsert', payload: {
+      status: 'sent', paymentStatus: 'paid', kitchenSentAt: paid.kitchenSentAt,
+    } }])
+  })
+
+  it('отправка вместе с оплатой не сбрасывает начатую готовку', async () => {
+    const draft = base()
+    const kitchenSentAt = draft.createdAt
+    await db.orders.put({ ...draft, status: 'cooking', kitchenSentAt })
+    const paid = await pay(db, draft, 'click_payme', null, true)
+    expect(paid).toMatchObject({ status: 'cooking', kitchenSentAt })
+  })
+
   it('устаревший экран не отправляет и не отменяет уже оплаченный заказ', async () => {
     const draft = base()
     await pay(db, draft, 'cash', 50000)
