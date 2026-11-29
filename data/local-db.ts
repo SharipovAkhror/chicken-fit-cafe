@@ -1,4 +1,5 @@
 import type { ProductKind, ProductOptions } from '@/domain/product'
+import { uuidv4 } from '@/domain/ids'
 /**
  * Локальная база устройства (IndexedDB через Dexie). Источник правды для UI на кассе:
  * всё пишется сюда сразу, на сервер уходит через outbox.
@@ -106,10 +107,11 @@ export async function kvSet(db: LocalDb, key: string, value: unknown): Promise<v
 
 /** Идентификатор устройства: стабилен для браузера (IndexedDB), без localStorage. */
 export async function getDeviceId(db: LocalDb): Promise<string> {
-  const existing = await kvGet<string>(db, 'deviceId')
-  if (existing) return existing
-  const { uuidv4 } = await import('@/domain/ids')
-  const id = uuidv4()
-  await kvSet(db, 'deviceId', id)
-  return id
+  return db.transaction('rw', db.kv, async () => {
+    const existing = await kvGet<string>(db, 'deviceId')
+    if (existing) return existing
+    const id = uuidv4()
+    await kvSet(db, 'deviceId', id)
+    return id
+  })
 }

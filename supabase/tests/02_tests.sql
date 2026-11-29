@@ -67,6 +67,7 @@ begin
   -- оплата
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'order.upsert',
      r || jsonb_build_object('paymentStatus','paid','paymentMethod','cash','paidAt', now(), 'cashReceived', 50000, 'changeAmount', 4000));
+  perform set_config('t.paid_day', public._business_date(now())::text, false);
   reset role;
   if (select status from public.orders where id = oid) <> 'cooking' then raise exception 'FAIL: status regressed'; end if;
   if (select count(*) from public.order_items where order_id = oid) <> 2 then raise exception 'FAIL: items'; end if;
@@ -115,12 +116,14 @@ do $$ declare r1 jsonb; r2 jsonb; snap jsonb; begin
 end $$;
 
 -- 8. Отчёты: dev_test исключены, legacy помечены
-do $$ declare tok text := current_setting('t.token'); r jsonb; begin
-  r := public.report_sales(tok, '2026-08-01', '2026-12-31');
-  if (r->'totals'->>'revenue')::int <> 46000 + 18000 then raise exception 'FAIL report revenue %', r->'totals'; end if;
+do $$ declare tok text := current_setting('t.token'); r jsonb; live_day date := current_setting('t.paid_day')::date; begin
+  r := public.report_sales(tok, live_day, live_day);
+  if (r->'totals'->>'revenue')::int <> 46000 then raise exception 'FAIL report revenue %', r->'totals'; end if;
+  if jsonb_array_length(r->'by_item') < 2 then raise exception 'FAIL by_item'; end if;
+  r := public.report_sales(tok, '2026-09-20', '2026-09-20');
+  if (r->'totals'->>'revenue')::int <> 18000 then raise exception 'FAIL legacy revenue %', r->'totals'; end if;
   if (r->'quality'->>'legacy_orders')::int <> 1 then raise exception 'FAIL quality'; end if;
   if (r->'quality'->'flags'->>'shift_inferred')::int <> 1 then raise exception 'FAIL flags'; end if;
-  if jsonb_array_length(r->'by_item') < 2 then raise exception 'FAIL by_item'; end if;
   r := public.rescue_verify(tok);
   if (r->>'orders')::int <> 1 then raise exception 'FAIL verify'; end if;
   raise notice 'OK 8 reports';

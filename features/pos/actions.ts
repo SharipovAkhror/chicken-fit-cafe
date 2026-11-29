@@ -1,8 +1,9 @@
 /** Операции кассы: сначала локально (IndexedDB), затем в outbox. Работают без сети. */
 import { uuidv4 } from '@/domain/ids'
 import { computeTotals, mergeCarts, type CartItem } from '@/domain/cart'
-import { statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
+import { isActive, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
 import type { LocalDb, MenuItemRow } from '@/data/local-db'
+import { readKitchenTickets, writeKitchenTickets } from '@/data/kitchen'
 import { enqueue } from '@/data/outbox'
 import { orderToPayload, shiftToPayload } from '@/data/mappers'
 import { getEngine } from '@/features/app/runtime'
@@ -23,7 +24,7 @@ export async function nextOrderNumber(db: LocalDb): Promise<string> {
   const seq = ((await db.kv.get(key))?.value as number | undefined) ?? 0
   // несколько телефонов: продолжаем с максимального номера за сегодня среди всех заказов (в т.ч. с других устройств)
   const since = new Date(Date.parse(`${day}T00:00:00+05:00`)).toISOString()
-  const today = await db.orders.where('createdAt').aboveOrEqual(since).toArray().catch(() => [] as Order[])
+  const today = await db.orders.where('createdAt').aboveOrEqual(since).toArray()
   const cur = Math.max(seq, ...today.map((o) => Number(o.number) || 0).filter((n) => n < 100000))
   await db.kv.put({ key, value: cur + 1 })
   return String(cur + 1).padStart(3, '0')
@@ -34,37 +35,74 @@ export function withTotals(o: Order, items: CartItem[], discountPercent = o.disc
   return { ...o, items, discountPercent, ...t }
 }
 
-export async function saveOrder(db: LocalDb, o: Order, extra: Record<string, unknown> = {}): Promise<Order> {
-  const next: Order = { ...o, number: o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false }
+async function stageOrder(db: LocalDb, o: Order, extra: Record<string, unknown> = {}): Promise<Order> {
+  const stored = await db.orders.get(o.id)
+  const next: Order = { ...o, number: stored?.number || o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false }
   await db.orders.put(next)
   await enqueue(db, 'order.upsert', next.id, orderToPayload(next, extra))
+  return next
+}
+
+export async function saveOrder(db: LocalDb, o: Order, extra: Record<string, unknown> = {}): Promise<Order> {
+  const next = await db.transaction('rw', db.orders, db.outbox, db.kv, () => stageOrder(db, o, extra))
   getEngine().kick()
+  return next
+}
+
+export async function pushOrderDraft(db: LocalDb, id: string): Promise<Order | undefined> {
+  const next = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+    const draft = await db.orders.get(id)
+    if (!draft?.dirty || !isActive(draft) || (!draft.items.length && !draft.number)) return
+    return stageOrder(db, draft)
+  })
+  if (next) getEngine().kick()
   return next
 }
 
 export async function sendToKitchen(db: LocalDb, o: Order): Promise<Order> {
   const resend = o.status !== 'open'
-  return saveOrder(db, { ...o, status: 'sent' }, resend ? { resend: true } : {})
+  return saveOrder(db, { ...o, status: 'sent', kitchenSentAt: new Date().toISOString() }, resend ? { resend: true } : {})
 }
 
 /** Оплата закрывает заказ (освобождает стол). Неотправленные кухонные позиции печатаются на кухню вызывающим кодом. */
 export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashReceived: number | null): Promise<Order> {
-  // возобновлённый заказ: reopenedAt уходит как есть — сервер отклонит оплату, если заказ с тех пор снова изменили (0013)
-  return saveOrder(db, {
-    ...o,
-    paymentStatus: 'paid',
-    paymentMethod: method,
-    paidAt: new Date().toISOString(),
-    cashReceived: method === 'cash' ? cashReceived : null,
-    changeAmount: method === 'cash' && cashReceived ? Math.max(0, cashReceived - o.total) : null,
-    status: statusAfterPayment(o),
+  const next = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+    const stored = await db.orders.get(o.id)
+    if (!isActive(o) || (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null)))) {
+      throw new Error('Заказ уже изменён. Откройте его заново.')
+    }
+    const requiredMethod = requiredPaymentMethod(stored ?? o)
+    if (requiredMethod && requiredMethod !== method) {
+      throw new Error('Используйте способ первой оплаты.')
+    }
+    const status = statusAfterPayment(o)
+    return stageOrder(db, {
+      ...o,
+      paymentStatus: 'paid',
+      paymentMethod: method,
+      paidAt: new Date().toISOString(),
+      cashReceived: method === 'cash' ? cashReceived : null,
+      changeAmount: method === 'cash' && cashReceived ? Math.max(0, cashReceived - o.total) : null,
+      status,
+      kitchenSentAt: o.kitchenSentAt ?? stored?.kitchenSentAt ?? (status === 'sent' ? new Date().toISOString() : null),
+    })
   })
+  getEngine().kick()
+  return next
 }
 
-export async function setStatus(db: LocalDb, o: Order, status: OrderStatus): Promise<void> {
+export async function setStatus(db: LocalDb, o: Pick<Order, 'id' | 'paymentStatus' | 'status'>, status: OrderStatus, kitchenStaffId?: string): Promise<void> {
   const final = status === 'served' && o.paymentStatus === 'paid' ? 'completed' : status
-  await db.orders.update(o.id, { status: final, updatedAt: new Date().toISOString() })
-  await enqueue(db, 'order.set_status', o.id, { id: o.id, status: final })
+  await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+    if (kitchenStaffId) {
+      const tickets = await readKitchenTickets(db, kitchenStaffId) ?? []
+      if (!tickets.some((ticket) => ticket.id === o.id && ticket.status === o.status)) return
+      await writeKitchenTickets(db, kitchenStaffId, tickets.map((ticket) => ticket.id === o.id ? { ...ticket, status: final } : ticket))
+    } else {
+      await db.orders.update(o.id, { status: final, updatedAt: new Date().toISOString() })
+    }
+    await enqueue(db, 'order.set_status', o.id, { id: o.id, status: final })
+  })
   getEngine().kick()
 }
 
@@ -73,11 +111,16 @@ export async function setStatus(db: LocalDb, o: Order, status: OrderStatus): Pro
  * Без PIN (решение владельца); причина необязательна — пустую сервер запишет как «Без причины».
  * Черновик без номера (не уходил на сервер) просто удаляется.
  */
-export async function cancelOrder(db: LocalDb, o: Order, reason: string, opts: { mergedInto?: string } = {}): Promise<void> {
-  if (!o.number) { await db.orders.delete(o.id); return }
+async function stageCancellation(db: LocalDb, o: Order, reason: string, mergedInto?: string): Promise<void> {
+  const current = await db.orders.get(o.id) ?? o
+  if (!current.number) { await db.orders.delete(o.id); return }
   const r = reason.trim().slice(0, 200)
-  await db.orders.put({ ...o, status: 'cancelled', notes: [o.notes, `${opts.mergedInto ? 'Объединён' : 'Отмена'}: ${r || 'Без причины'}`].filter(Boolean).join('\n'), updatedAt: new Date().toISOString(), dirty: false })
-  await enqueue(db, 'order.cancel', o.id, { id: o.id, reason: r, mergedInto: opts.mergedInto ?? null })
+  await db.orders.put({ ...current, status: 'cancelled', notes: [current.notes, `${mergedInto ? 'Объединён' : 'Отмена'}: ${r || 'Без причины'}`].filter(Boolean).join('\n'), updatedAt: new Date().toISOString(), dirty: false })
+  await enqueue(db, 'order.cancel', o.id, { id: o.id, reason: r, mergedInto: mergedInto ?? null })
+}
+
+export async function cancelOrder(db: LocalDb, o: Order, reason: string): Promise<void> {
+  await db.transaction('rw', db.orders, db.outbox, () => stageCancellation(db, o, reason))
   getEngine().kick()
 }
 
@@ -87,8 +130,10 @@ export async function cancelOrder(db: LocalDb, o: Order, reason: string, opts: {
  * Если сервер всё же знает заказ — следующая синхронизация вернёт его, и сработает обычная отмена.
  */
 export async function discardUnsyncedOrder(db: LocalDb, orderId: string): Promise<void> {
-  await db.outbox.where('entityId').equals(orderId).delete()
-  await db.orders.delete(orderId)
+  await db.transaction('rw', db.orders, db.outbox, async () => {
+    await db.outbox.where('entityId').equals(orderId).delete()
+    await db.orders.delete(orderId)
+  })
   getEngine().kick()
 }
 
@@ -99,31 +144,52 @@ export async function hasUnsynced(db: LocalDb, orderId: string): Promise<boolean
 
 /** Объединить счёт стола `from` в заказ `into` (#9): позиции переносятся, исходный заказ отменяется с причиной «Объединён…». */
 export async function mergeOrders(db: LocalDb, into: Order, from: Order, fromLabel: string): Promise<Order> {
-  const items = mergeCarts(into.items, from.items)
-  const saved = await saveOrder(db, { ...withTotals(into, items), precheckAt: into.precheckAt ? null : into.precheckAt })
-  await cancelOrder(db, from, `Объединён со счётом №${saved.number} (${fromLabel})`, { mergedInto: saved.id })
+  const saved = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+    const target = await db.orders.get(into.id) ?? into
+    const source = await db.orders.get(from.id) ?? from
+    if (!isActive(target) || !isActive(source) || target.id === source.id) throw new Error('Один из заказов уже изменился.')
+    const items = mergeCarts(target.items, source.items)
+    const next = await stageOrder(db, { ...withTotals(target, items), precheckAt: target.precheckAt ? null : target.precheckAt })
+    await stageCancellation(db, source, `Объединён со счётом №${next.number} (${fromLabel})`, next.id)
+    return next
+  })
+  getEngine().kick()
   return saved
 }
 
 export async function openShift(db: LocalDb, cashierName: string, initialCash: number, deviceId: string): Promise<Shift> {
   const s: Shift = { id: uuidv4(), cashierName, openedAt: new Date().toISOString(), initialCash, status: 'open', source: 'pos', dirty: true }
-  await db.shifts.put(s)
-  await enqueue(db, 'shift.upsert', s.id, { ...shiftToPayload(s), deviceId })
+  const opened = await db.transaction('rw', db.shifts, db.outbox, async () => {
+    const active = await db.shifts.where('status').equals('open').filter((row) => row.source !== 'legacy_rescue').first()
+    if (active) return active
+    await db.shifts.put(s)
+    await enqueue(db, 'shift.upsert', s.id, { ...shiftToPayload(s), deviceId })
+    return s
+  })
   getEngine().kick()
-  return s
+  return opened
 }
 
 export async function closeShift(db: LocalDb, s: Shift, countedCash: number, notes: string): Promise<Shift> {
-  const next: Shift = { ...s, closedAt: new Date().toISOString(), countedCash, status: 'closed', notes, dirty: true }
-  await db.shifts.put(next)
-  await enqueue(db, 'shift.upsert', s.id, shiftToPayload(next))
+  const next = await db.transaction('rw', db.shifts, db.outbox, async () => {
+    const current = await db.shifts.get(s.id) ?? s
+    if (current.status === 'closed' && (current.countedCash != null || current.source === 'legacy_rescue')) return current
+    const closed: Shift = { ...current, closedAt: current.closedAt ?? new Date().toISOString(), countedCash, status: 'closed', notes, dirty: true }
+    await db.shifts.put(closed)
+    await enqueue(db, 'shift.upsert', current.id, shiftToPayload(closed))
+    return closed
+  })
   getEngine().kick(50)
   return next
 }
 
 /** Черновик (корзина) — только локально, без отправки; pull его не перезапишет (dirty). */
 export async function saveDraftLocal(db: LocalDb, o: Order): Promise<void> {
-  await db.orders.put({ ...o, updatedAt: new Date().toISOString(), dirty: true })
+  await db.transaction('rw', db.orders, async () => {
+    const stored = await db.orders.get(o.id)
+    if (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null))) return
+    await db.orders.put({ ...o, number: stored?.number || o.number, updatedAt: new Date().toISOString(), dirty: true })
+  })
 }
 
 /** «Счёт выдан»: отметка уходит на сервер (orders.precheck_at, 0013) — видна на всех кассах (#12). */
@@ -135,16 +201,31 @@ export type MenuItemInput = Omit<MenuItemRow, 'isDeleted' | 'needsReview' | 'sor
 
 /** Создать/изменить блюдо: локально + menu.upsert в outbox (из редактора меню и из заказа). */
 export async function saveMenuItem(db: LocalDb, row: MenuItemInput, categoryTitle: string, existing: MenuItemRow | null): Promise<MenuItemRow> {
-  const same = await db.menu.where('categoryId').equals(row.categoryId ?? '').toArray().catch(() => [] as MenuItemRow[])
-  const maxSort = Math.max(0, ...same.map((i) => i.sortOrder))
-  const full: MenuItemRow = existing ? { ...existing, ...row } : { ...row, isDeleted: false, needsReview: false, sortOrder: maxSort + 1 }
-  await db.menu.put(full)
-  if (full.categoryId && !(await db.categories.get(full.categoryId))) await db.categories.put({ id: full.categoryId, titleRu: categoryTitle, sortOrder: 99, isActive: true })
-  await enqueue(db, 'menu.upsert', full.id, {
-    id: full.id, nameRu: full.nameRu, categoryId: full.categoryId, categoryTitle, price: full.price, imageUrl: full.imageUrl ?? '',
-    isKitchen: full.isKitchen, available: full.available, kind: full.kind, unit: full.unit, pricePerKg: full.pricePerKg ?? null,
-    weight: full.weight ?? null, options: full.options ?? null, ...(existing ? {} : { sortOrder: full.sortOrder }),
+  const full = await db.transaction('rw', db.menu, db.categories, db.outbox, async () => {
+    const current = existing ? await db.menu.get(existing.id) : undefined
+    if (existing && (!current || current.isDeleted)) throw new Error('Блюдо уже убрано из меню.')
+    const same = await db.menu.where('categoryId').equals(row.categoryId ?? '').toArray()
+    const maxSort = Math.max(0, ...same.map((i) => i.sortOrder))
+    const next: MenuItemRow = current ? { ...current, ...row } : { ...row, isDeleted: false, needsReview: false, sortOrder: maxSort + 1 }
+    await db.menu.put(next)
+    if (next.categoryId && !(await db.categories.get(next.categoryId))) {
+      await db.categories.put({ id: next.categoryId, titleRu: categoryTitle, sortOrder: 99, isActive: true })
+    }
+    await enqueue(db, 'menu.upsert', next.id, {
+      id: next.id, nameRu: next.nameRu, categoryId: next.categoryId, categoryTitle, price: next.price, imageUrl: next.imageUrl ?? '',
+      isKitchen: next.isKitchen, available: next.available, kind: next.kind, unit: next.unit, pricePerKg: next.pricePerKg ?? null,
+      weight: next.weight ?? null, options: next.options ?? null, ...(current ? {} : { sortOrder: next.sortOrder }),
+    })
+    return next
   })
   getEngine().kick()
   return full
+}
+
+export async function updateMenuItem(db: LocalDb, id: string, patch: Pick<Partial<MenuItemRow>, 'available' | 'isDeleted' | 'needsReview'>): Promise<void> {
+  await db.transaction('rw', db.menu, db.outbox, async () => {
+    if (!(await db.menu.update(id, patch))) throw new Error('Блюдо не найдено.')
+    await enqueue(db, 'menu.upsert', id, { id, ...patch })
+  })
+  getEngine().kick()
 }

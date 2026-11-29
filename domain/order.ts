@@ -41,6 +41,7 @@ export type Order = {
   dataQuality?: string[]
   /** «Счёт выдан» (пречек напечатан) — синхронизируется через сервер (0013); null — снять отметку */
   precheckAt?: string | null
+  kitchenSentAt?: string | null
   /** заказ был возобновлён после оплаты (0013): прежняя оплата сторнирована, сумма и способ — здесь */
   reopenedAt?: string | null
   reopenPaidAmount?: number | null
@@ -57,9 +58,12 @@ export type Shift = {
   closedAt?: string | null
   initialCash: number
   countedCash?: number | null
+  autoWindow?: string | null
+  openingCashConfirmedAt?: string | null
   status: 'open' | 'closed'
   notes?: string | null
   zSnapshot?: ShiftSummary | null
+  version?: number
   source?: 'pos' | 'legacy_rescue'
   dirty?: boolean
 }
@@ -71,6 +75,7 @@ export type ShiftSummary = {
   closed_at?: string | null
   initial_cash: number
   counted_cash?: number | null
+  opening_cash_verified?: boolean
   orders_count: number
   total_revenue: number
   cash_revenue: number
@@ -111,9 +116,10 @@ export function isActive(o: Order): boolean {
 /** Оплаченный и не отменённый заказ — закрыт. */
 export const isClosed = (o: Order): boolean => o.status !== 'cancelled' && o.paymentStatus === 'paid'
 
-/** Статус после оплаты: закрыт; если кухня уже начала готовить на экране — остаётся у неё до «Выдано» (тогда → completed). */
+/** Оплата освобождает стол. Отправленный кухне заказ остаётся у неё до выдачи. */
 export function statusAfterPayment(o: Order): OrderStatus {
   if (o.status === 'cancelled') return 'cancelled'
+  if (o.status === 'sent' && o.items.some((i) => i.isKitchen)) return 'sent'
   return o.status === 'cooking' || o.status === 'ready' ? o.status : 'completed'
 }
 
@@ -124,9 +130,9 @@ export function displayStatus(o: Order): string {
   return STATUS_LABEL[o.status]
 }
 
-/** Заказ виден на кухне: отправлен и не оплачен, либо кухня уже готовит/приготовила. */
-export const isKitchenVisible = (o: Order): boolean =>
-  (o.status === 'sent' && o.paymentStatus === 'unpaid') || o.status === 'cooking' || o.status === 'ready'
+/** До появления отметки отправки на кухню старые оплаченные sent-заказы уже считались завершёнными. */
+export const isKitchenVisible = (o: Pick<Order, 'status' | 'paymentStatus' | 'kitchenSentAt'>): boolean =>
+  (o.status === 'sent' && (o.paymentStatus === 'unpaid' || !!o.kitchenSentAt)) || o.status === 'cooking' || o.status === 'ready'
 
 /** Бизнес-дата в Самарканде (UTC+5) — как на сервере (_business_date). */
 export function businessDate(iso: string): string {
@@ -152,6 +158,7 @@ export function localShiftSummary(shift: Shift, orders: Order[]): ShiftSummary {
   return {
     number: shift.number, cashier_name: shift.cashierName, opened_at: shift.openedAt, closed_at: shift.closedAt ?? null,
     initial_cash: shift.initialCash, counted_cash: shift.countedCash ?? null, orders_count: paid.length,
+    opening_cash_verified: !shift.autoWindow || !!shift.openingCashConfirmedAt,
     total_revenue: sum(paid), cash_revenue: cash, click_revenue: sum(paid.filter((o) => o.paymentMethod === 'click_payme')),
     discount_total: paid.reduce((s, o) => s + (o.discountAmount || 0), 0), expected_cash: shift.initialCash + cash,
     dine_in: paid.filter((o) => o.type === 'dine_in').length, takeaway: paid.filter((o) => o.type === 'takeaway').length,
@@ -172,5 +179,7 @@ export function tableStateOf(orders: Order[]): TableState {
 
 /** Возобновлённый заказ: ранее принятая сумма (касса просит только разницу). */
 export const prepaidOf = (o: Order): number => (o.reopenedAt && o.paymentStatus === 'unpaid' ? Math.max(0, o.reopenPaidAmount ?? 0) : 0)
+/** Доплата или возврат по возобновлённому заказу идут тем же способом, что первая оплата. */
+export const requiredPaymentMethod = (o: Order): PaymentMethod | null => prepaidOf(o) > 0 ? o.reopenPaidMethod ?? null : null
 /** К оплате сейчас: итог минус ранее принятое (может быть < 0 — тогда вернуть гостю). */
 export const amountDue = (o: Order): number => o.total - prepaidOf(o)

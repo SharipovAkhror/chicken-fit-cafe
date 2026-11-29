@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, 'ux/**', 'feat/**', 'fix/**']
+    branches: [main, 'ux/**', 'feat/**', 'fix/**', 'erp/**']
   pull_request:
 jobs:
   check:
@@ -36,7 +36,8 @@ jobs:
           run supabase/tests/01_prod_state_fixture.sql
           for f in supabase/migrations/*.sql; do run "$f"; done
           for f in supabase/migrations/*.sql; do run "$f"; done
-          for f in supabase/tests/0[2-9]_*.sql; do run "$f"; done
+          shopt -s nullglob
+          for f in supabase/tests/0[2-9]_*.sql supabase/tests/[1-9][0-9]_*.sql; do run "$f"; done
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci

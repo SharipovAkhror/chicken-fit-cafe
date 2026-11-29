@@ -23,6 +23,7 @@ export type ParseReport = {
   shifts: number
   menuItems: number
   menuDeleted: number
+  menuOnlyInOutbox?: number
   draftsImported: number
   draftsLinked: Array<{ key: string; activeOrderId: string; items: number }>
   dateFrom: string | null
@@ -39,6 +40,7 @@ export type ParsedLegacy = {
   orders: LegacyOrderPayload[]
   shifts: LegacyShiftPayload[]
   menu: LegacyMenuPayload[]
+  deviceMenuIds: Set<string>
   report: ParseReport
 }
 
@@ -170,6 +172,8 @@ export async function parseLegacy(
     else if (o.isPaid === false) paymentStatus = 'unpaid'
     else if (legacyStatus === 'cancelled') paymentStatus = 'unpaid'
     else { paymentStatus = 'paid'; flag(dq, 'payment_inferred') }
+    const paymentDate = str(o.paidAt) ?? str(o.completedAt)
+    if (paymentStatus === 'paid' && !paymentDate) flag(dq, 'payment_date_inferred')
     // неоплаченный старый заказ (>12ч) — висящий стол из старой версии
     if (paymentStatus === 'unpaid' && status !== 'cancelled' && ageH > 12) flag(dq, 'unpaid_stale')
 
@@ -195,7 +199,7 @@ export async function parseLegacy(
       status,
       paymentStatus,
       paymentMethod: o.paymentMethod === 'cash' || o.paymentMethod === 'click_payme' ? o.paymentMethod : paymentStatus === 'paid' ? 'cash' : null,
-      paidAt: paymentStatus === 'paid' ? (str(o.paidAt) ?? str(o.completedAt) ?? createdAt) : null,
+      paidAt: paymentStatus === 'paid' ? (paymentDate ?? createdAt) : null,
       cashReceived: int(o.cashReceived),
       changeAmount: int(o.changeAmount),
       shiftId: shift?.id ?? null,
@@ -248,8 +252,8 @@ export async function parseLegacy(
   const overrides = safeParse<Record<string, Json>>(keys, LEGACY_KEYS.menuOverrides, {}, errors)
   const custom = safeParse<Json[]>(keys, LEGACY_KEYS.customItems, [], errors)
   const deleted = safeParse<string[]>(keys, LEGACY_KEYS.deletedItems, [], errors)
-  // очередь меню v1 не импортируем (правки уже отражены в overrides), но проверяем целостность
-  safeParse<Json>(keys, LEGACY_KEYS.outboxMenu, null, errors)
+  const menuQueue = safeParse<Json[]>(keys, LEGACY_KEYS.outboxMenu, [], errors)
+  const deviceMenuIds = new Set(Object.keys(overrides))
   const deletedSet = new Set(Array.isArray(deleted) ? deleted.map(String) : [])
   const menu: LegacyMenuPayload[] = []
   const toPayload = (it: Record<string, Json>, categoryId: string | null, sort: number): LegacyMenuPayload => ({
@@ -291,6 +295,7 @@ export async function parseLegacy(
       if (deletedSet.has(p.id)) p.isDeleted = true
       menu.push(p)
       seen.add(p.id)
+      deviceMenuIds.add(p.id)
     }
   }
   // overrides для позиций, которых нет в menu.json (например, созданных из БД) — применяем частично
@@ -307,12 +312,34 @@ export async function parseLegacy(
     }
   }
   for (const id of deletedSet) if (!seen.has(id)) menu.push({ id, isDeleted: true })
+  let menuOnlyInOutbox = 0
+  // v1 записывал в очередь полные snake_case строки новых товаров.
+  // Частичный запрос о цене или наличии не содержит достаточных данных для восстановления.
+  if (Array.isArray(menuQueue)) {
+    const indexById = new Map(menu.map((m, index) => [m.id, index]))
+    for (const entry of menuQueue) {
+      const id = str(entry?.id)
+      const item = entry?.payload
+      const name = str(item?.name_ru)
+      const category = str(item?.category_id)
+      if (!id || entry.type !== 'upsert' || item?.id !== id || !name || !category || num(item.price) === null
+        || deviceMenuIds.has(id) || deletedSet.has(id)) continue
+      const index = indexById.get(id)
+      const recovered = toPayload({ id, name, price: item.price, description: item.description_ru, image: item.image_url,
+        available: item.available, weight: item.weight, kcal: item.kcal }, category, index === undefined ? ++sort : menu[index].sortOrder)
+      if (index === undefined) menu.push(recovered)
+      else menu[index] = recovered
+      deviceMenuIds.add(id)
+      menuOnlyInOutbox++
+    }
+  }
 
   const days = Object.keys(byDay).sort()
   return {
     orders,
     shifts: [...shiftById.values()],
     menu,
+    deviceMenuIds,
     report: {
       ordersTotal: orders.length,
       ordersFromMainKey: main.length,
@@ -321,6 +348,7 @@ export async function parseLegacy(
       shifts: shiftById.size,
       menuItems: menu.filter((m) => !m.isDeleted).length,
       menuDeleted: menu.filter((m) => m.isDeleted).length,
+      menuOnlyInOutbox,
       draftsImported,
       draftsLinked,
       dateFrom: days[0] ?? null,

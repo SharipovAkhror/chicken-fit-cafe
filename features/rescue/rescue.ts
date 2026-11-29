@@ -9,7 +9,6 @@
 import { uuidv5 } from '@/domain/ids'
 import type { Api } from '@/data/api'
 import type { LocalDb, RescueRow } from '@/data/local-db'
-import { kvGet, kvSet } from '@/data/local-db'
 import { enqueue } from '@/data/outbox'
 import type { Order } from '@/domain/order'
 import { captureSnapshot, type ReadonlyStorage } from './snapshot'
@@ -20,15 +19,14 @@ type BaseMenu = Parameters<typeof parseLegacy>[1] extends infer O ? (O extends {
 export async function captureAndStore(db: LocalDb, storage: ReadonlyStorage, deviceId: string): Promise<RescueRow | null> {
   const snapshot = await captureSnapshot(storage, { deviceId })
   if (!snapshot) return null
-  const existing = await db.rescue.get(snapshot.sha256)
-  if (existing) return existing
-  const row: RescueRow = { sha256: snapshot.sha256, capturedAt: snapshot.capturedAt, snapshot }
-  await db.rescue.put(row)
-  try {
-    await navigator.storage?.persist?.()
-  } catch {
-    /* не критично */
-  }
+  const row = await db.transaction('rw', db.rescue, async () => {
+    const existing = await db.rescue.get(snapshot.sha256)
+    if (existing) return existing
+    const next: RescueRow = { sha256: snapshot.sha256, capturedAt: snapshot.capturedAt, snapshot }
+    await db.rescue.add(next)
+    return next
+  })
+  if (typeof navigator !== 'undefined') void navigator.storage?.persist?.().catch(() => {})
   return row
 }
 
@@ -61,14 +59,19 @@ export async function enqueueImport(
   const row = await db.rescue.get(sha256)
   if (!row) throw new Error('snapshot not found')
   const parsed = await parseLegacy(row.snapshot.keys, { baseMenu: opts.baseMenu, deviceId: opts.deviceId, now: opts.now })
-  // порядок важен: смены и меню раньше заказов (FK shift_id)
-  for (const s of parsed.shifts) await enqueue(db, 'legacy.shift', s.id, s, await mid('shift', s.legacyId))
-  for (const m of parsed.menu) await enqueue(db, 'legacy.menu', m.id, m, await mid('menu', `${m.id}:${sha256}`))
-  for (const o of parsed.orders) await enqueue(db, 'legacy.order', o.id, o, await mid('order', o.legacyId))
+  const shifts = await Promise.all(parsed.shifts.map(async (s) => ({ row: s, mutationId: await mid('shift', s.legacyId) })))
+  const menu = await Promise.all(parsed.menu.filter((m) => m.nameRu && !m.isDeleted && parsed.deviceMenuIds.has(m.id)).map(async (m) => ({
+    row: m, mutationId: await mid('menu', `${m.id}:${sha256}`),
+  })))
+  const orders = await Promise.all(parsed.orders.map(async (o) => ({ row: o, mutationId: await mid('order', o.legacyId) })))
 
   // локальная копия — чтобы история и открытые столы были видны сразу, даже без сети
   const now = new Date().toISOString()
-  await db.transaction('rw', [db.orders, db.shifts, db.menu], async () => {
+  await db.transaction('rw', [db.orders, db.shifts, db.menu, db.outbox, db.rescue], async () => {
+    // Смены ставим в очередь раньше заказов, которые на них ссылаются.
+    for (const { row: s, mutationId } of shifts) await enqueue(db, 'legacy.shift', s.id, s, mutationId)
+    for (const { row: m, mutationId } of menu) await enqueue(db, 'legacy.menu', m.id, { ...m, available: false, needsReview: true }, mutationId)
+    for (const { row: o, mutationId } of orders) await enqueue(db, 'legacy.order', o.id, o, mutationId)
     for (const o of parsed.orders) {
       if (await db.orders.get(o.id)) continue
       await db.orders.put({ ...(o as unknown as Order), updatedAt: now, source: 'legacy_rescue' })
@@ -80,19 +83,16 @@ export async function enqueueImport(
         initialCash: s.initialCash, countedCash: s.countedCash, status: s.status, notes: s.notes, source: 'legacy_rescue',
       })
     }
-    if ((await db.menu.count()) === 0) {
-      for (const m of parsed.menu) {
-        if (!m.nameRu) continue
-        await db.menu.put({
-          id: m.id, categoryId: m.categoryId ?? null, nameRu: m.nameRu, price: m.price ?? 0, available: m.available !== false,
-          isDeleted: !!m.isDeleted, isKitchen: m.isKitchen ?? null, unit: 'portion', sortOrder: m.sortOrder ?? 0,
-          needsReview: false, imageUrl: m.imageUrl, weight: m.weight, kcal: m.kcal,
-        })
-      }
+    for (const { row: m } of menu) {
+      if (!m.nameRu || await db.menu.get(m.id)) continue
+      await db.menu.put({
+        id: m.id, categoryId: m.categoryId ?? null, nameRu: m.nameRu, price: m.price ?? 0, available: false,
+        isDeleted: false, isKitchen: m.isKitchen ?? null, unit: 'portion', sortOrder: m.sortOrder ?? 0,
+        needsReview: true, imageUrl: m.imageUrl, weight: m.weight, kcal: m.kcal,
+      })
     }
+    await db.rescue.update(sha256, { enqueuedAt: now, report: parsed.report })
   })
-  await db.rescue.update(sha256, { enqueuedAt: now, report: parsed.report })
-  await kvSet(db, 'deviceMenuIds', parsed.menu.map((m) => m.id))
   return parsed.report
 }
 
@@ -121,23 +121,4 @@ export async function verifyImport(db: LocalDb, api: Api, token: string, sha256:
     }
   }
   return verify
-}
-
-/**
- * Позиции меню на сервере, которых не было в меню кассы (menu.json + правки устройства), скрываются
- * и помечаются needs_review — администратор решает в разделе «Меню». Выполняется один раз.
- */
-export async function reconcileMenu(db: LocalDb): Promise<number> {
-  if (await kvGet<boolean>(db, 'menuReconciled')) return 0
-  const deviceIds = await kvGet<string[]>(db, 'deviceMenuIds')
-  if (!deviceIds?.length) return 0
-  const keep = new Set(deviceIds)
-  const extra = await db.menu.filter((m) => !keep.has(m.id) && !m.isDeleted && !m.needsReview).toArray()
-  for (const m of extra) {
-    const payload = { id: m.id, needsReview: true, available: false }
-    await db.menu.update(m.id, payload)
-    await enqueue(db, 'menu.upsert', m.id, payload, await uuidv5(`cf:reconcile:${m.id}`))
-  }
-  await kvSet(db, 'menuReconciled', true)
-  return extra.length
 }

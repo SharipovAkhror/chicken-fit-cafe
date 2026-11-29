@@ -1,14 +1,20 @@
 import { describe, expect, it, beforeEach } from 'vitest'
 import { captureSnapshot } from '@/features/rescue/snapshot'
 import { parseLegacy } from '@/features/rescue/parse'
-import { captureAndStore, enqueueImport, reconcileMenu, uploadPending, verifyImport } from '@/features/rescue/rescue'
+import { captureAndStore, enqueueImport, uploadPending, verifyImport } from '@/features/rescue/rescue'
 import { buildBackup, restoreBackup } from '@/features/rescue/backup'
 import { LocalDb } from '@/data/local-db'
 import type { Api } from '@/data/api'
-import { flushOutbox } from '@/data/outbox'
+import { enqueue, flushOutbox } from '@/data/outbox'
+import type { MenuItemRow } from '@/data/local-db'
+import { uuidv4 } from '@/domain/ids'
 import { RecordingStorage, buildFixture, baseMenu } from './fixtures'
 
 const NOW = new Date('2026-10-04T04:00:00Z')
+const importedProduct: MenuItemRow = {
+  id: 'catalog-product', categoryId: 'chicken', nameRu: 'Товар из кассы', price: 12000, available: true,
+  isDeleted: false, isKitchen: false, unit: 'portion', sortOrder: 3, needsReview: false,
+}
 
 /** Мини-сервер в памяти, повторяющий семантику RPC (идемпотентность, legacy skip-if-exists). */
 function fakeApi() {
@@ -108,11 +114,28 @@ describe('parseLegacy', () => {
     expect(byId['db-only-item']).toEqual({ id: 'db-only-item', available: false })
     expect(byId['old-item']).toEqual({ id: 'old-item', isDeleted: true })
   })
+
+  it('восстанавливает полные записи 24 товаров, оставшихся только в очереди v1', async () => {
+    const queued = Array.from({ length: 24 }, (_, index) => ({
+      id: `saved-offline-${index}`, type: 'upsert',
+      payload: { id: `saved-offline-${index}`, name_ru: `Товар ${index}`, price: 19000, category_id: 'chicken', available: true },
+    }))
+    const keys = { chickenfit_outbox_menu_v1: JSON.stringify([
+      ...queued,
+      { id: 'change-only', type: 'upsert', payload: { id: 'change-only', available: false } },
+      { id: 'removed', type: 'delete', payload: { id: 'removed' } },
+    ]) }
+    const parsed = await parseLegacy(keys, { baseMenu, now: NOW })
+    expect(parsed.report.menuOnlyInOutbox).toBe(24)
+    expect(parsed.deviceMenuIds).toEqual(new Set(queued.map((entry) => entry.id)))
+    expect(parsed.menu.find((m) => m.id === 'saved-offline-23')).toMatchObject({ nameRu: 'Товар 23', price: 19000, categoryId: 'chicken' })
+    expect(parsed.menu.some((m) => m.id === 'change-only' || m.id === 'removed')).toBe(false)
+  })
   it('старые незакрытые кухонные статусы не всплывают на кухне', async () => {
     const keys = { chickenfit_pos_orders_v1: JSON.stringify([{ id: 'order_1', orderNumber: '#1', createdAt: '2026-09-20T10:00:00Z', items: [], total: 1000, status: 'pending' }]) }
     const p = await parseLegacy(keys, { now: NOW })
-    expect(p.orders[0]).toMatchObject({ status: 'served', paymentStatus: 'paid' })
-    expect(p.orders[0].dataQuality).toEqual(expect.arrayContaining(['kitchen_status_stale', 'payment_inferred', 'shift_inferred', 'cashier_unknown']))
+    expect(p.orders[0]).toMatchObject({ status: 'served', paymentStatus: 'paid', paidAt: '2026-09-20T10:00:00Z' })
+    expect(p.orders[0].dataQuality).toEqual(expect.arrayContaining(['kitchen_status_stale', 'payment_inferred', 'payment_date_inferred', 'shift_inferred', 'cashier_unknown']))
   })
 })
 
@@ -187,14 +210,24 @@ describe('rescue flow (IndexedDB + outbox)', () => {
     expect(await db.outbox.count()).toBe(total)
   })
 
-  it('reconcileMenu скрывает позиции сервера, которых не было на кассе (один раз)', async () => {
+  it('снимок старой кассы оставляет актуальные товары в продаже и скрывает только восстановленных кандидатов', async () => {
     const st = new RecordingStorage(buildFixture())
     const r = await captureAndStore(db, st, 'dev1')
+    await db.menu.put(importedProduct)
     await enqueueImport(db, r!.sha256, { baseMenu, deviceId: 'dev1', now: NOW })
-    await db.menu.put({ id: 'seed-extra', categoryId: 'x', nameRu: 'Лишнее', price: 1, available: true, isDeleted: false, isKitchen: null, unit: 'portion', sortOrder: 0, needsReview: false })
-    expect(await reconcileMenu(db)).toBe(1)
-    expect((await db.menu.get('seed-extra'))!.needsReview).toBe(true)
-    expect(await reconcileMenu(db)).toBe(0)
+    expect(await db.menu.get(importedProduct.id)).toEqual(importedProduct)
+    expect(await db.menu.get('custom-1')).toMatchObject({ available: false, needsReview: true })
+    expect(await db.outbox.where('entityId').equals(importedProduct.id).count()).toBe(0)
+    expect(await db.outbox.where('entityId').equals('old-item').count()).toBe(0)
+  })
+
+  it('устаревшее задание автосверки не отправляется даже из старой очереди', async () => {
+    const { api, calls } = fakeApi()
+    await enqueue(db, 'menu.upsert', importedProduct.id, { available: false, id: importedProduct.id, needsReview: true })
+    await enqueue(db, 'menu.upsert', importedProduct.id, { available: false, id: importedProduct.id })
+    expect(await flushOutbox(db, api, 'tok')).toMatchObject({ needsFullPull: true, sent: 1 })
+    expect(calls).toEqual(['menu.upsert'])
+    expect(await db.outbox.count()).toBe(0)
   })
 
   it('бэкап: экспорт и восстановление на чистом устройстве', async () => {
@@ -208,5 +241,26 @@ describe('rescue flow (IndexedDB + outbox)', () => {
     await enqueueImport(db2, r!.sha256, { baseMenu, deviceId: 'dev2', now: NOW })
     expect(await db2.outbox.count()).toBe(await db.outbox.count())
     await expect(restoreBackup(db2, { foo: 1 })).rejects.toThrow()
+  })
+
+  it('бэкап сохраняет каталог, смену и точные id отложенных операций', async () => {
+    const shiftId = uuidv4()
+    const mutationId = uuidv4()
+    const secondProduct = { ...importedProduct, id: 'existing-live-id', nameRu: 'Старое название' }
+    await db.shifts.add({ id: shiftId, cashierName: 'Кассир', status: 'closed', openedAt: NOW.toISOString(), initialCash: 0 })
+    await db.menu.bulkAdd([importedProduct, secondProduct])
+    await db.categories.add({ id: 'chicken', titleRu: 'Курица', sortOrder: 1, isActive: true })
+    await enqueue(db, 'menu.upsert', importedProduct.id, importedProduct, mutationId)
+    const backup = JSON.parse(JSON.stringify(await buildBackup(db)))
+    const db2 = new LocalDb(`backup-${Math.random()}`)
+    await db2.menu.add({ ...secondProduct, nameRu: 'Живой каталог' })
+    expect(await restoreBackup(db2, backup)).toMatchObject({ menu: 1, shifts: 1, queued: 1 })
+    expect(await restoreBackup(db2, backup)).toMatchObject({ menu: 0, shifts: 0, queued: 0 })
+    expect(await db2.menu.get(secondProduct.id)).toMatchObject({ nameRu: 'Живой каталог' })
+    expect(await db2.categories.get('chicken')).toMatchObject({ titleRu: 'Курица' })
+    expect(await db2.outbox.toArray()).toMatchObject([
+      { kind: 'shift.upsert', payload: { id: shiftId, _backupRestore: true } },
+      { kind: 'menu.upsert', mutationId, payload: { id: importedProduct.id } },
+    ])
   })
 })

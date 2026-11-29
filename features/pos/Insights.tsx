@@ -5,7 +5,7 @@
  * итог того же дня неделю назад (report_sales, раз в день на устройство, кэш в IndexedDB; без сети — просто не показываем).
  */
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowDownRight, ArrowUpRight, Banknote, CreditCard, Flame, Minus, Receipt, ShoppingBasket, Sparkles, TrendingUp, Users, Wallet } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, Banknote, CreditCard, Flame, Minus, Receipt, ShoppingBasket, TrendingUp, Users, Wallet } from 'lucide-react'
 import { addDays, dayOf, daySales, delta, floorOf, minuteOfDay, shiftSales, shortSum, type Sales, type TopItem } from '@/domain/metrics'
 import { formatUZS } from '@/domain/money'
 import type { Order, Shift } from '@/domain/order'
@@ -112,9 +112,7 @@ export function KpiStrip({ orders, tableIds, shift, now, kpi }: { orders: Order[
       <article className="kpi kpi-hero">
         <header className="kpi-head"><span className="kpi-ico"><TrendingUp size={18} aria-hidden /></span>Выручка сегодня</header>
         <div className="kpi-value" data-testid="kpi-revenue">{formatUZS(t.revenue)}<small> сум</small></div>
-        <div className="kpi-foot">
-          {t.revenue || y.revenue ? <><DeltaChip pct={delta(t.revenue, y.revenue)} /><span>к вчера на это время</span></> : <span><Sparkles size={14} aria-hidden /> Первая продажа ещё впереди</span>}
-        </div>
+        {!!(t.revenue || y.revenue) && <div className="kpi-foot"><DeltaChip pct={delta(t.revenue, y.revenue)} /><span>к вчера на это время</span></div>}
         <Sparkline values={spark.length > 1 ? spark : [0, 0]} label={`Выручка по часам с ${from}:00`} />
         {week && week.revenue > 0 && <div className="kpi-note">{LAST[wd]} {WEEKDAY[wd]} за весь день: {shortSum(week.revenue)}</div>}
       </article>
@@ -154,7 +152,7 @@ export function KpiStrip({ orders, tableIds, shift, now, kpi }: { orders: Order[
             <div className="kpi-value kpi-value-sm">{formatUZS(sh.revenue)}<small> сум</small></div>
             <div className="kpi-note">с {new Date(shift.openedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Samarkand' })} · {sh.orders} чек.</div>
           </>
-        ) : <div className="kpi-note kpi-note-warn">Смена не открыта — откройте её в разделе «Смена»</div>}
+        ) : <div className="kpi-note">Открытой смены нет</div>}
       </article>
     </section>
   )

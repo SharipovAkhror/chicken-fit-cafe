@@ -36,7 +36,8 @@ describe('закрытие заказа оплатой', () => {
     expect(displayStatus(c)).toBe('Отменён')
   })
   it('статус после оплаты: completed; если кухня уже готовит — остаётся у кухни', () => {
-    for (const s of ['open', 'sent', 'served', 'completed'] as const) expect(statusAfterPayment(base({ status: s }))).toBe('completed')
+    for (const s of ['open', 'served', 'completed'] as const) expect(statusAfterPayment(base({ status: s }))).toBe('completed')
+    expect(statusAfterPayment(base({ status: 'sent' }))).toBe('sent')
     expect(statusAfterPayment(base({ status: 'cooking' }))).toBe('cooking')
     expect(statusAfterPayment(base({ status: 'ready' }))).toBe('ready')
     expect(statusAfterPayment(base({ status: 'cancelled' }))).toBe('cancelled')
@@ -56,11 +57,12 @@ describe('pay() в IndexedDB + outbox', () => {
     const q = await db.outbox.toArray()
     expect(q.at(-1)!.payload).toMatchObject({ id: o.id, status: 'completed', paymentStatus: 'paid', paymentMethod: 'cash' })
   })
-  it('«Кухня» → оплата тоже закрывает', async () => {
+  it('«Кухня» → оплата освобождает стол, сохраняя заказ на кухне', async () => {
     const sent = await sendToKitchen(db, base())
     expect(isActive(sent)).toBe(true)
     const paid = await pay(db, sent, 'click_payme', null)
-    expect(paid.status).toBe('completed')
+    expect(paid.status).toBe('sent')
     expect(isActive(paid)).toBe(false)
+    expect(isKitchenVisible(paid)).toBe(true)
   })
 })

@@ -10,6 +10,29 @@ const BASE = process.env.BASE || 'http://localhost:3100'
 const OUT = process.env.SHOTS || 'test-results/shots'
 mkdirSync(OUT, { recursive: true })
 const exe = process.env.CHROME || (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined) // иначе chromium Playwright (npx playwright install chromium)
+const baseMenu = JSON.parse(readFileSync(new URL('../../content/menu.json', import.meta.url), 'utf8'))
+
+function seedCatalog() {
+  const categories = baseMenu.categories.map((c, index) => ({ id: c.id, title_ru: c.title.ru, sort_order: index, is_active: true }))
+  let sort = 0
+  const menu = new Map(baseMenu.categories.flatMap((c) => c.items.map((i) => [i.id, {
+    id: i.id, category_id: c.id, name_ru: i.name.ru, price: i.price, weight: i.weight, image_url: i.image,
+    available: i.available !== false, unit: i.unit ?? 'portion', price_per_kg: i.unit === 'kg' ? i.price : null,
+    sort_order: ++sort, is_deleted: false, needs_review: false,
+  }])))
+  return { categories, menu }
+}
+
+function updateCatalog(menu, columns) {
+  const row = menu.get(columns.id) ?? { id: columns.id }
+  const fields = {
+    categoryId: 'category_id', nameRu: 'name_ru', price: 'price', available: 'available', imageUrl: 'image_url',
+    kind: 'kind', unit: 'unit', pricePerKg: 'price_per_kg', weight: 'weight', sortOrder: 'sort_order',
+    options: 'options', isKitchen: 'is_kitchen', isDeleted: 'is_deleted', needsReview: 'needs_review',
+  }
+  for (const [field, column] of Object.entries(fields)) if (field in columns) row[column] = columns[field]
+  menu.set(row.id, row)
+}
 
 // Как 17 реальных заказов 04.10.2026: оплачен, но status='sent' (кухонный экран не используется) — должен считаться закрытым.
 function stuckPaidOrder() {
@@ -46,15 +69,38 @@ function historyOrders() {
   return out
 }
 function fakeServer() {
-  const st = { applied: [], snapshots: [], orders: new Map(), shifts: new Map(), legacyOrders: 0 }
+  const st = { applied: [], snapshots: new Set(), orders: new Map(), shifts: new Map(), legacyOrders: 0 }
+  const { categories, menu } = seedCatalog()
   const tables = Array.from({ length: 8 }, (_, i) => ({ id: String(i + 1), name: `Стол ${i + 1}`, zone: i < 6 ? '1 этаж' : 'Антресоль', capacity: 4, sort_order: i + 1 }))
   const handle = (fn, a) => {
     switch (fn) {
       case 'pos_login': return a.p_pin === '12345678' ? { token: 't', expires_at: new Date(Date.now() + 36e5).toISOString(), staff: { id: 's', name: 'Администратор', role: 'admin' } }
         : a.p_pin === '1234' ? { token: 't', expires_at: new Date(Date.now() + 36e5).toISOString(), staff: { id: 'c', name: 'Кассир 1', role: 'cashier' } } : { error: 'invalid_pin' }
-      case 'pos_apply_mutation': st.applied.push(a.p_kind); (st.payloads ||= []).push({ kind: a.p_kind, payload: a.p_payload }); if (a.p_kind === 'table.upsert') { const t = a.p_payload, i = tables.findIndex((x) => x.id === t.id); if (t.isActive === false) { if (i >= 0) tables.splice(i, 1) } else { const row = { id: t.id, name: t.name, zone: t.zone, capacity: t.capacity, sort_order: t.sortOrder }; if (i >= 0) tables[i] = row; else tables.push(row) } } if (a.p_kind === 'legacy.order') st.legacyOrders++; return { duplicate: false, result: {} }
-      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [stuckPaidOrder(), ...(st.history ||= historyOrders())], shifts: [], menu: [], categories: [], tables }
-      case 'rescue_store_snapshot': st.snapshots.push(a.p_snapshot.sha256); return { id: 'x', duplicate: false }
+      case 'pos_apply_mutation': {
+        const { p_kind: kind, p_payload: payload } = a
+        st.applied.push(kind)
+        ;(st.payloads ||= []).push({ kind, payload })
+        if (kind === 'table.upsert') {
+          const index = tables.findIndex((table) => table.id === payload.id)
+          if (payload.isActive === false) {
+            if (index >= 0) tables.splice(index, 1)
+          } else {
+            const row = { id: payload.id, name: payload.name, zone: payload.zone, capacity: payload.capacity, sort_order: payload.sortOrder }
+            if (index >= 0) tables[index] = row
+            else tables.push(row)
+          }
+        }
+        if (kind === 'legacy.order') st.legacyOrders++
+        if (kind === 'menu.upsert' || (kind === 'legacy.menu' && !menu.has(payload.id))) updateCatalog(menu, payload)
+        return { duplicate: false, result: {} }
+      }
+      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [stuckPaidOrder(), ...(st.history ||= historyOrders())], shifts: [], menu: [...menu.values()], categories, tables }
+      case 'rescue_store_snapshot': {
+        const sha = a.p_snapshot.sha256
+        const duplicate = st.snapshots.has(sha)
+        st.snapshots.add(sha)
+        return { id: sha, duplicate }
+      }
       case 'rescue_verify': return { orders_by_day: {}, orders: st.legacyOrders, shifts: 0 }
       case 'rescue_save_report': case 'pos_logout': return null
       case 'report_shift': return { number: 1, cashier_name: 'Кассир 1', opened_at: new Date().toISOString(), initial_cash: 100000, orders_count: 1, total_revenue: 61000, cash_revenue: 61000, click_revenue: 0, discount_total: 0, expected_cash: 161000, dine_in: 1, takeaway: 0, delivery: 0, cancelled_count: 0, unpaid_open_count: 0, top_items: [{ name: 'Супер Комбо Chicken', qty: 1, revenue: 45000 }] }
@@ -90,7 +136,7 @@ const legacyFixture = {
 /** Все запросы к Supabase перехватываются: RPC — поддельный сервер, REST/realtime — блок. Реальная БД не используется. */
 async function mockSupabase(ctx) {
   const server = fakeServer()
-  await ctx.route(/\.supabase\.co\//, async (route) => {
+  await ctx.route(/(?:\.supabase\.co\/|127\.0\.0\.1:3101\/)/, async (route) => {
     const url = route.request().url()
     if (url.includes('/storage/v1/object/menu-photos/')) { const buf = route.request().postDataBuffer() || Buffer.alloc(0); (server.st.uploads ||= []).push({ url, webp: buf.includes('image/webp'), size: buf.length }); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ Key: url.split('/object/')[1] }) }) }
     if (!url.includes('/rest/v1/rpc/')) return route.abort()
@@ -122,10 +168,12 @@ async function run() {
       await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Ещё' }).click()
       await page.getByRole('menuitem', { name }).click()
     }
+    const snapshotResponse = vp.tag === 'pos-1366'
+      ? page.waitForResponse((response) => response.url().endsWith('/rest/v1/rpc/rescue_store_snapshot'))
+      : null
     await page.goto(`${BASE}/pos`)
     await page.getByText('Введите PIN сотрудника').waitFor()
-    await page.waitForTimeout(800)
-    if (vp.tag === 'pos-1366') check('снимок legacy отправлен до входа', st.snapshots.length === 1)
+    if (snapshotResponse) check('снимок legacy отправлен до входа', (await snapshotResponse).ok() && st.snapshots.size === 1)
     await page.screenshot({ path: `${OUT}/${vp.tag}-01-pin.png` })
     for (const d of '0000') await page.getByRole('button', { name: d, exact: true }).click()
     await page.getByRole('button', { name: 'Войти' }).click()
@@ -146,6 +194,7 @@ async function run() {
     }
     // смена
     await page.nav('Смена')
+    await page.getByRole('button', { name: 'Открыть вручную' }).click()
     await page.getByRole('button', { name: '100 000' }).click()
     await page.screenshot({ path: `${OUT}/${vp.tag}-03-shift-open.png` })
     await page.getByRole('button', { name: 'Открыть смену' }).click()
@@ -272,7 +321,8 @@ async function run() {
     await page.screenshot({ path: `${OUT}/${vp.tag}-05b-paid-closed.png` })
     await page.waitForTimeout(1000)
     const paidPayload = (st.payloads || []).filter((x) => x.kind === 'order.upsert' && x.payload.paymentStatus === 'paid').at(-1)?.payload
-    check(`${vp.tag} на сервер ушло paid + ${vp.tag === 'pos-1366' ? 'cooking (кухня уже готовит)' : 'completed'}`, paidPayload?.status === (vp.tag === 'pos-1366' ? 'cooking' : 'completed'))
+    const paidKitchenStatus = vp.tag === 'pos-1366' ? 'cooking' : 'sent'
+    check(`${vp.tag} на сервер ушёл оплаченный заказ со статусом кухни ${paidKitchenStatus}`, paidPayload?.status === paidKitchenStatus && !!paidPayload.kitchenSentAt)
     if (vp.tag === 'pos-1366') {
       const prints = await page.evaluate(() => window.__prints)
       const payPrints = prints.slice(printsBeforePay)
@@ -297,15 +347,18 @@ async function run() {
       check('своя цена уходит на сервер (price ≠ originalPrice → аудит)', (st.payloads || []).some((x) => x.kind === 'order.upsert' && x.payload.items?.some((i) => i.name === 'Гуляш с гарниром' && i.price === 30000 && i.originalPrice === 35000 && i.qty === 2)))
       check('скидка 10% из окна оплаты в заказе', (st.payloads || []).some((x) => x.kind === 'order.upsert' && x.payload.paymentStatus === 'paid' && Number(x.payload.discountPercent) === 10))
     }
-    // кухня после оплаты: начатый кухней заказ остаётся до «Выдано», оплаченный неначатый — нет
+    // Отправленный на кухню заказ остаётся после оплаты до выдачи.
     await page.nav('Кухня')
     await page.waitForTimeout(400)
     if (vp.tag === 'pos-1366') {
       check('кухня: оплаченный, но уже готовящийся заказ остаётся на экране', await page.getByRole('button', { name: 'Готово' }).count() === 1)
-      await page.getByRole('button', { name: 'Готово' }).click()
-      await page.getByRole('button', { name: 'Выдано' }).click()
-      await page.waitForTimeout(300)
+    } else {
+      check(`${vp.tag} кухня получает оплаченный заказ до начала готовки`, await page.getByRole('button', { name: 'Начать' }).count() === 1)
+      await page.getByRole('button', { name: 'Начать' }).click()
     }
+    await page.getByRole('button', { name: 'Готово' }).click()
+    await page.getByRole('button', { name: 'Выдано' }).click()
+    await page.getByText('Нет заказов на кухне').waitFor()
     check(`${vp.tag} кухня пуста после оплаты/выдачи`, await page.getByText('Нет заказов на кухне').count() === 1)
     if (vp.tag === 'pos-1366') {
       // как на проде: «С собой» → блюдо → сразу «Оплатить» (без «Кухня»), чек выключен
@@ -318,7 +371,7 @@ async function run() {
       await page.getByRole('button', { name: 'Оплачено', exact: true }).click()
       await page.getByRole('status').filter({ hasText: /оплачен и закрыт/ }).waitFor()
       await page.waitForTimeout(800)
-      check('«С собой» оплачен сразу → закрыт, не висит в «С собой и доставка»', await page.getByText('Сейчас нет заказов навынос').count() === 1)
+      check('«С собой» оплачен сразу → закрыт, не висит в «С собой и доставка»', await page.getByText('Нет заказов с собой или с доставкой').count() === 1)
       check('чек выключен, бегунок не выбран → ничего не печатается', (await page.evaluate(() => window.__printed || 0)) - printedBefore === 0)
     }
     if (vp.tag === 'pos-1366') {
@@ -444,6 +497,15 @@ async function run() {
       await page.waitForTimeout(1200)
       const wk = (st.payloads || []).find((x) => x.kind === 'menu.upsert' && x.payload.nameRu === 'Крылья на вес')?.payload
       check('весовой товар: kind=weighted, unit=kg, цена за кг, варианты', !!wk && wk.kind === 'weighted' && wk.unit === 'kg' && wk.pricePerKg === 95000 && wk.options?.variants?.join() === 'Классика,BBQ' && wk.options?.extras?.join() === 'Острый')
+      await page.getByRole('button', { name: 'Изменить Салат дня' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Убрать из меню' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Да, убрать' }).click()
+      await page.getByRole('button', { name: 'Изменить Салат дня' }).waitFor({ state: 'hidden' })
+      await page.getByText(/^Архив блюд/).click()
+      await page.getByRole('button', { name: 'Вернуть в стоп-лист' }).click()
+      const restored = page.getByRole('switch', { name: 'В продаже: Салат дня' })
+      await restored.waitFor()
+      check('блюдо из архива возвращается в стоп-лист с прежней ценой', !(await restored.isChecked()) && await page.getByRole('button', { name: 'Изменить Салат дня' }).getByText('27 000').count() === 1)
       // столы — в «Настройках»
       await page.nav('Настройки')
       await page.getByRole('button', { name: 'Добавить стол' }).click()

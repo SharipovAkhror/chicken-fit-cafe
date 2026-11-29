@@ -4,7 +4,6 @@
  */
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
 import { parseLegacy } from '@/features/rescue/parse'
 import { uuidv5 } from '@/domain/ids'
 import menu from '@/content/menu.json'
@@ -13,9 +12,14 @@ import { buildFixture } from '../unit/fixtures'
 const run = process.env.LOCAL_PG ? describe : describe.skip
 // локально — через sudo -u postgres (run-local.sh), в CI — по PGHOST/PGUSER/PGPASSWORD (сервис postgres)
 const PSQL_ARGS = ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-d', process.env.PGDATABASE ?? 'cf_migration_test']
-const psql = (file: string) => process.env.PGHOST
-  ? execFileSync('psql', [...PSQL_ARGS, '-f', file], { encoding: 'utf8' })
-  : execFileSync('sudo', ['-u', 'postgres', 'psql', ...PSQL_ARGS, '-f', file], { encoding: 'utf8' })
+function psql(sql: string) {
+  const args = [...PSQL_ARGS, '-f', '-']
+  const options = { encoding: 'utf8' as const, input: sql }
+  const output = process.env.PGHOST
+    ? execFileSync('psql', args, options)
+    : execFileSync('sudo', ['-u', 'postgres', 'psql', ...args], options)
+  return output.trim().split(/\r?\n/u)
+}
 
 run('legacy import on local Postgres', () => {
   it('все legacy-мутации применяются, повторно — без дублей, сверка по дням совпадает', async () => {
@@ -26,17 +30,9 @@ run('legacy import on local Postgres', () => {
     for (const s of p.shifts) await add('legacy.shift', s.legacyId, s)
     for (const m of p.menu) await add('legacy.menu', m.id, m)
     for (const o of p.orders) await add('legacy.order', o.legacyId, o)
-    const body = lines.join('\n')
-    // второй прогон с новыми mutation id: legacy-импорт должен пропустить существующие записи
-    const body2 = body.replaceAll("'legacy.", "'legacy.").replace(/'([0-9a-f-]{36})'/g, (_m, id) => `'${id.slice(0, 24)}${'0'.repeat(12)}'`)
-    writeFileSync('/tmp/legacy-it.sql', `${body}\nselect public.rescue_verify(:'tok');\n`)
-    writeFileSync('/tmp/legacy-it2.sql', `${body2.split('\n').slice(0, 1).join('\n')}\n${p.orders.slice(0, 50).map((o) => `select public.pos_apply_mutation(:'tok', gen_random_uuid(), 'legacy.order', $j$${JSON.stringify(o)}$j$::jsonb)->'result'->>'skipped';`).join('\n')}\nselect public.rescue_verify(:'tok');\n`)
-    execFileSync('chmod', ['a+r', '/tmp/legacy-it.sql', '/tmp/legacy-it2.sql'])
-    writeFileSync('/tmp/legacy-it0.sql', `${lines[0]}\nselect public.rescue_verify(:'tok');\n`)
-    execFileSync('chmod', ['a+r', '/tmp/legacy-it0.sql'])
-    const before = JSON.parse(psql('/tmp/legacy-it0.sql').trim().split('\n').pop()!)
-    const out = psql('/tmp/legacy-it.sql').trim().split('\n')
-    const verify = JSON.parse(out[out.length - 1])
+    const verification = "select public.rescue_verify(:'tok');"
+    const before = JSON.parse(psql(`${lines[0]}\n${verification}\n`).at(-1)!)
+    const verify = JSON.parse(psql([...lines, verification, ''].join('\n')).at(-1)!)
     expect(verify.orders - before.orders).toBe(p.orders.length)
     expect(verify.shifts - before.shifts).toBe(p.shifts.length)
     for (const [day, v] of Object.entries(p.report.byDay)) {
@@ -46,7 +42,10 @@ run('legacy import on local Postgres', () => {
       expect(verify.orders_by_day[day].total - b.total - draft.reduce((s, o) => s + o.total, 0)).toBe(v.total)
     }
 
-    const out2 = psql('/tmp/legacy-it2.sql').trim().split('\n')
+    // Новые mutation id проверяют дедупликацию по идентификатору заказа старой кассы.
+    const duplicates = p.orders.slice(0, 50).map((o) =>
+      `select public.pos_apply_mutation(:'tok', gen_random_uuid(), 'legacy.order', $j$${JSON.stringify(o)}$j$::jsonb)->'result'->>'skipped';`)
+    const out2 = psql([lines[0], ...duplicates, verification, ''].join('\n'))
     expect(out2.slice(0, 50).every((l) => l === 'exists')).toBe(true)
     expect(JSON.parse(out2[out2.length - 1]).orders).toBe(verify.orders)
   }, 120_000)

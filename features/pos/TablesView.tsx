@@ -86,7 +86,6 @@ export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
 
   return (
     <div className="page hall">
-      <KpiStrip orders={orders} tableIds={tables.map((t) => t.id)} shift={shift} now={now} kpi={kpi} />
       <div className="hall-grid">
         <div className="hall-main">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -180,7 +179,7 @@ export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
             {others.length === 0 ? (
               <div className="empty-card">
                 <span className="empty-ico"><ShoppingBag size={24} aria-hidden /></span>
-                <span><b>Сейчас нет заказов навынос</b><span className="block muted text-sm">Новый — кнопками «С собой» или «Доставка» вверху</span></span>
+                <span>Нет заказов с собой или с доставкой</span>
               </div>
             ) : (
               <div className="tgrid tgrid-wide">
@@ -210,6 +209,7 @@ export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
           <HourChart kpi={kpi} />
         </aside>
       </div>
+      <KpiStrip orders={orders} tableIds={tables.map((t) => t.id)} shift={shift} now={now} kpi={kpi} />
       {(dlg?.kind === 'move' || dlg?.kind === 'merge') && dlg.order.tableId && (
         <TransferDialog from={dlg.order.tableId} tables={tables} busy={busyIds} mode={dlg.kind} onClose={() => setDlg(null)}
           onPick={async (id) => {

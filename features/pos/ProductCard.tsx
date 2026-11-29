@@ -1,5 +1,6 @@
 'use client'
 import { CupSoda, Flame, Layers, Plus, Scale, SlidersHorizontal, UtensilsCrossed } from 'lucide-react'
+import { useState } from 'react'
 import type { MenuItemRow } from '@/data/local-db'
 import { formatUZS } from '@/domain/money'
 import { hasOptions, kindOf, pricePerKgOf, stationOf } from '@/domain/product'
@@ -27,14 +28,15 @@ export function TypeIndicator({ item, reserve = true }: { item: MenuItemRow; res
 export function ProductCard({ item, qty, onAdd, showPhoto = true, hit, pulse }: { item: MenuItemRow; qty: number; onAdd: () => void; showPhoto?: boolean; hit?: number; pulse?: number }) {
   const k = kindOf(item)
   const img = thumbOf(item.imageUrl)
+  const [brokenImage, setBrokenImage] = useState<string | null>(null)
   const price = k === 'weighted' ? `${formatUZS(pricePerKgOf(item))} / кг` : formatUZS(item.price)
   return (
     <button type="button" className="pcard" data-in={qty > 0 || undefined} data-pulse={pulse ? pulse % 2 : undefined} aria-disabled={!item.available} onClick={() => item.available && onAdd()}
-      aria-label={`${item.nameRu}, ${price} сум${item.available ? '' : ', нет в наличии'}${qty ? `, в заказе ${qty}` : ''}`}>
+      aria-label={`${item.nameRu}, ${price} сум${item.available ? '' : ', нет в наличии'}${qty ? `, в заказе ${qty}` : ''}`} title={item.nameRu}>
       {showPhoto && (
         <span className="pcard-media">
-          {img
-            ? <img className="pcard-img" src={img} alt="" loading="lazy" decoding="async" />
+          {img && img !== brokenImage
+            ? <img className="pcard-img" src={img} alt="" loading="lazy" decoding="async" onError={() => setBrokenImage(img)} />
             : <span className="pcard-ph" aria-hidden>{stationOf(item) === 'bar' ? <CupSoda size={22} /> : <UtensilsCrossed size={22} />}</span>}
         </span>
       )}

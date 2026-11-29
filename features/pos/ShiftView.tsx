@@ -1,90 +1,181 @@
 'use client'
+
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
+import { rpc } from '@/data/api'
 import { formatUZS } from '@/domain/money'
 import { localShiftSummary, type Shift, type ShiftSummary } from '@/domain/order'
-import { useRuntime, api } from '@/features/app/runtime'
+import { useRuntime, api, getEngine, useSyncState } from '@/features/app/runtime'
 import { closeShift, openShift } from './actions'
 import { Money, Numpad } from './common'
 import { printJob } from './print'
 import { useOpenShift } from './useData'
+import { cacheShiftRows } from './shifts'
 
-async function summary(db: ReturnType<typeof useRuntime>['db'], token: string | undefined, s: Shift): Promise<{ s: ShiftSummary; local: boolean }> {
-  const pending = await db.outbox.count()
-  if (token && pending === 0 && navigator.onLine) {
-    try {
-      return { s: (await api.reportShift(token, s.id)) as unknown as ShiftSummary, local: false }
-    } catch { /* резерв ниже */ }
-  }
-  return { s: localShiftSummary(s, await db.orders.toArray()), local: true }
-}
+type Report = { summary: ShiftSummary; local: boolean }
+type CashMode = 'open' | 'opening-cash' | 'close' | 'reconcile'
+const date = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Asia/Samarkand', dateStyle: 'short', timeStyle: 'short' })
+const money = (value: number) => `${formatUZS(value)} сум`
 
 export function ShiftView() {
   const { db, session, deviceId } = useRuntime()
+  const { online, pending } = useSyncState()
   const shift = useOpenShift()
-  const [cash, setCash] = useState('')
-  const [rep, setRep] = useState<{ s: ShiftSummary; local: boolean } | null>(null)
-  const [closing, setClosing] = useState(false)
-  const [notes, setNotes] = useState('')
   const last = useLiveQuery(() => db.shifts.where('status').equals('closed').reverse().sortBy('openedAt'), [db])
+  const [cash, setCash] = useState('')
+  const [notes, setNotes] = useState('')
+  const [opening, setOpening] = useState('')
+  const [report, setReport] = useState<Report | null>(null)
+  const [mode, setMode] = useState<CashMode | null>(null)
+  const [target, setTarget] = useState<Shift | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const previous = last?.[0]
+  const unreconciled = last?.find((s) => s.source === 'pos' && s.countedCash == null)
+  const missingOpening = !!target?.autoWindow && !target.openingCashConfirmedAt
+  const verified = !shift?.autoWindow || !!shift.openingCashConfirmedAt
 
-  if (shift === undefined) return null
-  if (!shift)
-    return (
-      <div className="page grid gap-4" style={{ maxWidth: 420 }}>
-        <h2 className="text-2xl font-bold">Открыть смену</h2>
-        <p className="muted">Размен в кассе на начало смены</p>
-        <div className="text-3xl font-bold">{formatUZS(Number(cash || 0))} сум</div>
-        <Numpad value={cash} onChange={setCash} presets={[0, 50000, 100000, 200000]} />
-        <button className="btn btn-lg btn-primary" onClick={() => openShift(db, session!.staff.name, Number(cash || 0), deviceId!)}>Открыть смену</button>
-        {last?.[0]?.zSnapshot && (
-          <button className="btn" onClick={() => printJob({ kind: 'shift', type: 'Z', summary: last[0].zSnapshot! })}>Повторить печать последнего Z-отчёта</button>
-        )}
-      </div>
-    )
+  if (shift === undefined) return <p className="page muted" role="status">Загружаем смену…</p>
 
-  const x = async () => setRep(await summary(db, session?.token, shift))
+  const act = async (fn: () => Promise<void>) => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try { await fn() }
+    catch { setError('Действие не подтверждено. Проверьте связь и повторите.') }
+    finally { setBusy(false) }
+  }
+  const selectForm = (next: CashMode, selected?: Shift) => { setMode(next); setTarget(selected ?? null) }
+  const clearForm = () => { setCash(''); setNotes(''); setOpening(''); setMode(null); setTarget(null) }
+  const viewReport = async (s: Shift, allowLocal = false) => {
+    if (online && await db.outbox.count() === 0) {
+      try {
+        const summary = await api.reportShift(session!.token, s.id) as unknown as ShiftSummary
+        setReport({ summary, local: false })
+        return
+      } catch (cause) { if (!allowLocal) throw cause }
+    } else if (!allowLocal) {
+      throw new Error('Waiting for server')
+    }
+    setReport({ summary: localShiftSummary(s, await db.orders.toArray()), local: true })
+  }
+  const saveCash = () => act(async () => {
+    const amount = Number(cash)
+    if (!cash || !Number.isSafeInteger(amount) || amount < 0 || amount > 500_000_000) {
+      setError('Введите сумму наличных в целых сумах.')
+      return
+    }
+    if (mode === 'open') {
+      await openShift(db, session!.staff.name, amount, deviceId!)
+      setReport(null)
+    } else if (mode === 'close' && target) {
+      const closed = await closeShift(db, target, amount, notes)
+      if (closed.countedCash !== amount) throw new Error('Shift counted elsewhere')
+      await getEngine().sync()
+      setReport(null)
+      setNotice(await db.outbox.count() ? 'Смена закрыта на этой кассе. Сервер подтвердит итог после синхронизации.' : 'Смена закрыта. Итог доступен для просмотра и печати.')
+    } else if (mode === 'opening-cash' || mode === 'reconcile') {
+      if (!target) return
+      if (opening && Number(opening) > 500_000_000) { setError('Проверьте сумму размена.'); return }
+      const row = await rpc<Record<string, unknown>>('pos_reconcile_shift', {
+        p_token: session!.token, p_shift_id: target.id,
+        p_initial_cash: mode === 'opening-cash' ? amount : opening ? Number(opening) : null,
+        p_counted_cash: mode === 'reconcile' ? amount : null,
+        p_notes: notes.trim() || null,
+      })
+      await cacheShiftRows(db, [row])
+      setReport(null)
+      setNotice('Пересчёт сохранён.')
+    }
+    clearForm()
+  })
+
   return (
-    <div className="page grid gap-4" style={{ maxWidth: 640 }}>
-      <h2 className="text-2xl font-bold">Смена{shift.number ? ` №${shift.number}` : ''} · {shift.cashierName}</h2>
-      <p className="muted">Открыта {new Date(shift.openedAt).toLocaleString('ru-RU', { timeZone: 'Asia/Samarkand' })} · размен {formatUZS(shift.initialCash)} сум</p>
-      {shift.source === 'legacy_rescue' && <div className="banner banner-warn">Эта смена открыта в старой версии кассы. Закройте её и откройте новую.</div>}
-      <div className="grid grid-cols-2 gap-2">
-        <button className="btn btn-lg" onClick={x}>X-отчёт</button>
-        <button className="btn btn-lg btn-danger" onClick={async () => { await x(); setClosing(true) }}>Закрыть смену (Z)</button>
-      </div>
-      {rep && (
-        <div className="panel p-4 grid gap-1">
-          {rep.local && <div className="banner banner-warn mb-2">Посчитано локально (нет связи или есть неотправленные изменения). Финальные цифры — на сервере.</div>}
-          <Line l="Заказов" r={String(rep.s.orders_count)} />
-          <Line l="Выручка" r={<Money v={rep.s.total_revenue} className="font-bold" />} />
-          <Line l="Наличные" r={formatUZS(rep.s.cash_revenue)} />
-          <Line l="Click / Payme" r={formatUZS(rep.s.click_revenue)} />
-          <Line l="Скидки" r={formatUZS(rep.s.discount_total)} />
-          <Line l="Ожидается в кассе" r={<strong>{formatUZS(rep.s.expected_cash)}</strong>} />
-          {rep.s.unpaid_open_count > 0 && <div className="banner banner-warn mt-2">Неоплаченных заказов: {rep.s.unpaid_open_count}</div>}
-          {!closing && <button className="btn mt-2" onClick={() => printJob({ kind: 'shift', type: 'X', summary: rep.s })}>Печать X-отчёта</button>}
-        </div>
+    <div className="page grid gap-4" style={{ maxWidth: 720 }}>
+      {shift ? (
+        <section className="panel p-4 grid gap-3">
+          <h2 className="text-xl font-bold">Открыта{shift.number ? ` смена №${shift.number}` : ' смена'}</h2>
+          <p className="muted">{date.format(new Date(shift.openedAt))} · {shift.cashierName}</p>
+          {shift.source === 'legacy_rescue' && <p className="banner banner-warn">Смена перенесена со старой кассы. Если она уже закончилась, закройте её здесь.</p>}
+          <p>{verified ? `Размен при открытии · ${money(shift.initialCash)}` : 'Размен при открытии не подтверждён.'}</p>
+          <div className="flex flex-wrap gap-2">
+            {!verified && <button className="btn" disabled={busy || !online || !!mode} onClick={() => selectForm('opening-cash', shift)}>Указать размен</button>}
+            <button className="btn" disabled={busy || !!mode} onClick={() => void act(() => viewReport(shift, true))}>X-отчёт</button>
+            <button className="btn btn-danger" disabled={busy || !!mode} onClick={() => selectForm('close', shift)}>Закрыть смену (Z)</button>
+          </div>
+        </section>
+      ) : (
+        <section className="panel p-4 grid gap-3">
+          <h2 className="text-xl font-bold">Смена закрыта</h2>
+          <p className="muted">Касса открывает смену автоматически с 17:00 до 23:00 по времени Самарканда.</p>
+          <button className="btn justify-self-start" disabled={busy || !!mode} onClick={() => selectForm('open')}>Открыть вручную</button>
+        </section>
       )}
-      {closing && rep && (
-        <div className="panel p-4 grid gap-3">
-          <h3 className="text-xl font-bold">Пересчитайте наличные в кассе</h3>
-          <div className="text-3xl font-bold">{formatUZS(Number(cash || 0))} сум</div>
-          {cash && <div style={{ color: Number(cash) === rep.s.expected_cash ? 'var(--success)' : 'var(--warning)' }}>Расхождение: {formatUZS(Number(cash) - rep.s.expected_cash)} сум</div>}
-          <Numpad value={cash} onChange={setCash} />
-          <input className="input" placeholder="Комментарий (необязательно)" value={notes} onChange={(e) => setNotes(e.target.value)} />
-          <button className="btn btn-lg btn-primary" disabled={!cash} onClick={async () => {
-            const closed = await closeShift(db, shift, Number(cash), notes)
-            const s = { ...rep.s, counted_cash: Number(cash), closed_at: closed.closedAt }
-            printJob({ kind: 'shift', type: 'Z', summary: s })
-            setClosing(false); setRep(null); setCash('')
-          }}>Закрыть смену и печатать Z</button>
+      {unreconciled && <section className="panel p-4 grid gap-2">
+        <h2 className="font-bold">Пересчёт наличных · смена №{unreconciled.number}</h2>
+        <p className="muted">Смена закончилась {date.format(new Date(unreconciled.closedAt!))}. Запишите сумму, которую пересчитали при закрытии.</p>
+        <button className="btn justify-self-start" disabled={busy || !online || !!mode} onClick={() => selectForm('reconcile', unreconciled)}>Внести сумму</button>
+      </section>}
+      {previous && <section className="panel p-4 grid gap-2">
+        <h2 className="font-bold">Последняя закрытая смена{previous.number ? ` №${previous.number}` : ''}</h2>
+        <button className="btn justify-self-start" disabled={busy || !online || pending > 0 || !!mode} onClick={() => void act(() => viewReport(previous))}>Итог смены (Z)</button>
+        {previous.autoWindow && !previous.openingCashConfirmedAt && previous.countedCash != null &&
+          <button className="btn justify-self-start" disabled={busy || !online || !!mode} onClick={() => selectForm('opening-cash', previous)}>Указать размен</button>}
+        {(!online || pending > 0) && <p className="muted">Итог с сервера появится после синхронизации.</p>}
+      </section>}
+      {mode && <section className="panel p-4 grid gap-3" style={{ maxWidth: 440 }}>
+        <h2 className="text-lg font-bold">{mode === 'open' || mode === 'opening-cash' ? 'Размен при открытии' : 'Пересчёт наличных'}</h2>
+        <label className="grid gap-1">Наличные, сум
+          <input className="input" type="text" inputMode="numeric" value={cash}
+            onChange={(e) => setCash(e.target.value.replace(/\D/g, '').slice(0, 9))} />
+        </label>
+        <Numpad value={cash} onChange={setCash} presets={[0, 50000, 100000, 200000]} />
+        {mode === 'reconcile' && missingOpening && <label className="grid gap-1">Размен при открытии, если известен
+          <input className="input" type="text" inputMode="numeric" value={opening}
+            onChange={(e) => setOpening(e.target.value.replace(/\D/g, '').slice(0, 9))} />
+        </label>}
+        {(mode === 'close' || mode === 'reconcile') && <label className="grid gap-1">Комментарий (необязательно)
+          <input className="input" value={notes} maxLength={300} onChange={(e) => setNotes(e.target.value)} />
+        </label>}
+        <div className="flex flex-wrap gap-2">
+          <button className="btn" disabled={busy} onClick={clearForm}>Отмена</button>
+          <button className="btn btn-primary" disabled={!cash || busy || (!online && (mode === 'reconcile' || mode === 'opening-cash'))} onClick={() => void saveCash()}>
+            {mode === 'open' ? 'Открыть смену' : mode === 'close' ? 'Подтвердить закрытие' : 'Сохранить'}
+          </button>
         </div>
-      )}
+      </section>}
+      {notice && <p className="banner" role="status">{notice}</p>}
+      {error && <p className="banner banner-danger" role="alert">{error}</p>}
+      {report && <ReportCard report={report} />}
     </div>
   )
 }
 
-function Line({ l, r }: { l: string; r: React.ReactNode }) {
-  return <div className="flex justify-between py-1" style={{ borderBottom: '1px solid var(--border)' }}><span>{l}</span><span>{r}</span></div>
+function ReportCard({ report: { summary: s, local } }: { report: Report }) {
+  return (
+    <section className="panel p-4 grid gap-2">
+      <h2 className="text-xl font-bold">{s.closed_at ? 'Итог смены (Z)' : 'Текущая смена (X)'}{s.number ? ` · №${s.number}` : ''}</h2>
+      {local && <p className="banner banner-warn">Предварительные цифры по заказам на этой кассе. После синхронизации сверьте их с сервером.</p>}
+      <Line label="Оплачено заказов" value={s.orders_count} />
+      <Line label="Выручка" value={<Money v={s.total_revenue} className="font-bold" />} />
+      <Line label="Наличные" value={money(s.cash_revenue)} />
+      <Line label="Click / Payme" value={money(s.click_revenue)} />
+      <Line label="Скидки" value={money(s.discount_total)} />
+      {s.opening_cash_verified === false
+        ? <p className="muted">Остаток и расхождение зависят от размена. Размен не подтверждён.</p>
+        : <Line label="Ожидается в кассе" value={money(s.expected_cash)} />}
+      {s.counted_cash != null && <Line label="Пересчитано" value={money(s.counted_cash)} />}
+      {s.counted_cash != null && s.opening_cash_verified !== false && <Line label="Расхождение" value={money(s.counted_cash - s.expected_cash)} />}
+      {s.closed_at && s.counted_cash == null && <p className="muted">Наличные при закрытии ещё не сверены.</p>}
+      {s.unpaid_open_count > 0 && <Line label="Неоплаченные заказы" value={s.unpaid_open_count} />}
+      {!local && s.opening_cash_verified !== false && (!s.closed_at || s.counted_cash != null) &&
+        <button className="btn justify-self-start" onClick={() => printJob({ kind: 'shift', type: s.closed_at ? 'Z' : 'X', summary: s })}>Распечатать</button>}
+    </section>
+  )
+}
+
+function Line({ label, value }: { label: string; value: React.ReactNode }) {
+  return <div className="flex justify-between gap-3 py-1" style={{ borderBottom: '1px solid var(--border)' }}><span>{label}</span><span>{value}</span></div>
 }

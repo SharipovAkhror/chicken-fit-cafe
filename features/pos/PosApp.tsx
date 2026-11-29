@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { LayoutGrid, ChefHat, Wallet, BarChart3, LogOut, History, BookOpen, Menu, Settings } from 'lucide-react'
+import { LayoutGrid, ChefHat, Wallet, BarChart3, LogOut, History, BookOpen, Menu, Settings, NotebookPen } from 'lucide-react'
 import { useRuntime, useTheme, RuntimeProvider } from '@/features/app/runtime'
 import { isActive, type Order } from '@/domain/order'
 import { KitchenView } from '@/features/kitchen/KitchenView'
@@ -12,9 +12,11 @@ import { TablesView } from './TablesView'
 import { OrderView } from './OrderView'
 import { ShiftView } from './ShiftView'
 import { ReportsView } from './ReportsView'
+import { DebtsView } from './DebtsView'
 import { HistoryView } from './HistoryView'
 import { MenuAdminView } from './MenuAdminView'
 import { SyncBadge } from './common'
+import { PosClock } from './PosClock'
 import { PrintArea } from './print'
 import { UpdateBanner } from './UpdateBanner'
 import { Toaster, toast } from './toast'
@@ -23,8 +25,9 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { newOrder } from './actions'
 import { inter } from '@/features/ui/font'
 import { useActiveOrders, useOpenShift } from './useData'
+import { useOperationalShift } from './shifts'
 
-type Tab = 'tables' | 'history' | 'kitchen' | 'menu' | 'shift' | 'reports' | 'settings'
+type Tab = 'tables' | 'history' | 'kitchen' | 'menu' | 'shift' | 'reports' | 'debts' | 'settings'
 
 export function PosRoot({ kitchenOnly = false }: { kitchenOnly?: boolean }) {
   return (
@@ -52,9 +55,10 @@ function KitchenGate() {
     <div className="min-h-dvh flex flex-col">
       <header className="page-head">
         <strong className="text-lg flex items-center gap-2"><img src="/logo-mark.svg" alt="" width={28} height={28} style={{ borderRadius: 7 }} />Кухня · Chicken<span className="brand-mark" style={{ marginLeft: -6 }}>Fit</span></strong>
-        <div className="flex gap-2 items-center"><SyncBadge /><button className="btn" onClick={logout}><LogOut size={18} /></button></div>
+        <div className="page-head-actions"><SyncBadge compact /><PosClock fullscreen /><button className="btn btn-ghost btn-icon" onClick={logout} aria-label="Выйти"><LogOut size={18} aria-hidden /></button></div>
       </header>
       <KitchenView />
+      <Toaster />
     </div>
   )
 }
@@ -77,7 +81,7 @@ function useMedia(q: string) {
   return c
 }
 
-const TITLE: Record<Tab, string> = { tables: 'Зал', history: 'Заказы', kitchen: 'Кухня', menu: 'Меню', shift: 'Смена', reports: 'Отчёты', settings: 'Настройки' }
+const TITLE: Record<Tab, string> = { tables: 'Зал', history: 'Заказы', kitchen: 'Кухня', menu: 'Меню', shift: 'Смена', reports: 'Отчёты', debts: 'Долги', settings: 'Настройки' }
 const ROLE: Record<string, string> = { admin: 'Администратор', cashier: 'Кассир', kitchen: 'Кухня' }
 const hhmm = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Samarkand' })
 
@@ -94,9 +98,11 @@ function PosApp() {
   const setPaper = (p: Paper) => { setPaperSel(p); void db.kv.put({ key: 'pref:paper', value: p }) }
   const orders = useActiveOrders() ?? []
   const shift = useOpenShift()
+  useOperationalShift()
   const rescue = useRescueImport()
-  const compact = useMedia('(max-width: 900px)')
-  const wide = useMedia('(min-width: 1200px)')
+  const compact = useMedia('(max-width: 719px), (max-width: 900px) and (orientation: landscape)')
+  const narrowHeader = useMedia('(max-width: 1040px)')
+  const wide = useMedia('(min-width: 1200px) and (orientation: landscape)')
   const isAdmin = role === 'admin'
 
   const openTable = (tableId: string) => {
@@ -112,6 +118,7 @@ function PosApp() {
     { id: 'menu', label: 'Меню', icon: <BookOpen size={22} />, show: role !== 'kitchen', primary: true },
     { id: 'shift', label: 'Смена', icon: <Wallet size={22} />, show: role !== 'kitchen', primary: true },
     { id: 'reports', label: 'Отчёты', icon: <BarChart3 size={22} />, show: isAdmin },
+    { id: 'debts', label: 'Долги', icon: <NotebookPen size={22} />, show: role !== 'kitchen' },
     { id: 'settings', label: 'Настройки', icon: <Settings size={22} />, show: true },
   ]
   const shown = tabs.filter((t) => t.show)
@@ -126,7 +133,7 @@ function PosApp() {
 
   const shiftChip = role === 'kitchen' || tab === 'shift' ? null : shift
     ? <button className="chip chip-ok" onClick={() => go('shift')}><span className="dot" data-state="ok" />{compact ? `с ${hhmm(shift.openedAt)}` : `Смена${shift.number ? ` №${shift.number}` : ''} · с ${hhmm(shift.openedAt)}`}</button>
-    : shift === null ? <button className="chip chip-warn" onClick={() => go('shift')}>{compact ? 'Открыть смену' : 'Смена не открыта · Открыть'}</button> : null
+    : shift === null ? <button className="chip" onClick={() => go('shift')}>Смена</button> : null
 
   return (
     <div className="shell">
@@ -142,17 +149,18 @@ function PosApp() {
         </nav>
       )}
       <div className="shell-main">
-        {!current && (
-          <header className="page-head">
-            {compact && <img src="/logo-mark.svg" alt="" width={32} height={32} style={{ borderRadius: 8 }} />}
-            <div className="min-w-0 flex-1">
-              <h1 className="page-title">{TITLE[tab]}</h1>
-              {!compact && <div className="page-sub">{[session?.staff.name, ROLE[role ?? '']].filter((x, i, a) => x && a.indexOf(x) === i).join(' · ')}{tab === 'tables' && pendingOpen ? ` · открытых заказов: ${pendingOpen}` : ''}</div>}
-            </div>
-            {shiftChip}
-            <SyncBadge compact={compact} />
-          </header>
-        )}
+        <header className="page-head">
+          {compact && <img className="page-head-logo" src="/logo-mark.svg" alt="" width={32} height={32} />}
+          <div className="min-w-0 flex-1">
+            <h1 className="page-title">{current ? 'Заказ' : TITLE[tab]}</h1>
+            {!current && !compact && <div className="page-sub">{[session?.staff.name, ROLE[role ?? '']].filter((x, i, a) => x && a.indexOf(x) === i).join(' · ')}{tab === 'tables' && pendingOpen ? ` · открытых заказов: ${pendingOpen}` : ''}</div>}
+          </div>
+          <div className="page-head-actions">
+            {!current && shiftChip}
+            <SyncBadge compact={narrowHeader} />
+            <PosClock fullscreen />
+          </div>
+        </header>
         <main className="shell-content" style={{ minWidth: 0 }}>
           {!current && (
             <div className="notices empty:hidden">
@@ -166,7 +174,7 @@ function PosApp() {
             <TablesView orders={orders} onOpenTable={openTable} onOpenOrder={setCurrent}
               onNew={(type) => setCurrent(newOrder({ type, cashierName: session!.staff.name, shiftId: shift?.id, deviceId: deviceId! }))} />
           ) : tab === 'history' ? <HistoryView onOpen={setCurrent} /> : tab === 'menu' ? <MenuAdminView isAdmin={isAdmin} canEdit={isAdmin || role === 'cashier'} /> : tab === 'kitchen' ? <KitchenView />
-            : tab === 'shift' ? <ShiftView /> : tab === 'reports' ? <ReportsView /> : <SettingsView paper={paper} setPaper={setPaper} rescue={rescue} />}
+            : tab === 'shift' ? <ShiftView /> : tab === 'reports' ? <ReportsView /> : tab === 'debts' ? <DebtsView /> : <SettingsView paper={paper} setPaper={setPaper} rescue={rescue} />}
         </main>
         {compact && !current && (
           <nav className="bottom-nav" aria-label="Разделы">

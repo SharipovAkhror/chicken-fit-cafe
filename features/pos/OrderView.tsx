@@ -11,7 +11,7 @@ import type { MenuItemRow } from '@/data/local-db'
 import { useRuntime } from '@/features/app/runtime'
 import { Modal, Money } from './common'
 import { PaymentDialog } from './PaymentDialog'
-import { markPrecheck, pay, saveDraftLocal, saveMenuItem, saveOrder, sendToKitchen, withTotals } from './actions'
+import { markPrecheck, pay, pushOrderDraft, saveDraftLocal, saveMenuItem, saveOrder, sendToKitchen, withTotals } from './actions'
 import { printJob } from './print'
 import { useActiveOrders, useMenu, useTables } from './useData'
 import { GarnishDialog } from './GarnishDialog'
@@ -38,11 +38,8 @@ const shortNote = (name: string, notes?: string, mix?: boolean) => {
 const draftTimers = new Map<string, { t: ReturnType<typeof setTimeout>; onNumber: (n: string) => void }>()
 async function pushDraft(db: LocalDb, id: string, onNumber?: (n: string) => void) {
   draftTimers.delete(id)
-  const stored = await db.orders.get(id)
-  if (!stored?.dirty || stored.paymentStatus === 'paid' || stored.status === 'cancelled') return // уже сохранён явным действием
-  if (!stored.items.length && !stored.number) return
-  const saved = await saveOrder(db, stored)
-  onNumber?.(saved.number)
+  const saved = await pushOrderDraft(db, id)
+  if (saved) onNumber?.(saved.number)
 }
 function scheduleDraftPush(db: LocalDb, id: string, onNumber: (n: string) => void) {
   const prev = draftTimers.get(id)
@@ -197,7 +194,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   const prepaid = prepaidOf(order)
   const canReopen = isClosed(order) && !!order.number && session?.staff.role !== 'kitchen'
   const ticket = (
-    <aside className="ticket panel flex flex-col relative" style={{ width: compact ? '100%' : wide ? 420 : 380, height: '100%', borderRadius: compact ? 0 : undefined }}>
+    <aside className="ticket panel flex flex-col relative" data-compact={compact || undefined} data-wide={wide || undefined}>
       <div className="ticket-head p-3 flex items-center justify-between gap-2">
         {compact && <button className="btn" onClick={() => setSheet(false)} aria-label="К меню"><ArrowLeft size={18} /></button>}
         <div className="flex-1 min-w-0">
@@ -292,7 +289,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
           <span key={order.total} className="ticket-total-wrap"><Money v={order.total} className="ticket-total" /></span>
         </div>
         {prepaid > 0 && !locked && <div className="flex justify-between text-sm"><span className="muted">Ранее оплачено</span><span>{formatUZS(prepaid)} · {due >= 0 ? `к доплате ${formatUZS(due)}` : `вернуть ${formatUZS(-due)}`}</span></div>}
-        <OrderAuthorship order={order} />
+        {order.number && <OrderAuthorship order={order} />}
         {!locked ? (
           <>
             <div className="grid grid-cols-2 gap-2">
@@ -317,7 +314,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   )
 
   return (
-    <div className="flex h-full gap-3 p-3" style={{ minHeight: 0 }}>
+    <div className="order-workspace flex h-full gap-3 p-3" data-compact={compact || undefined}>
       {!compact && editLine && (
         <section className="flex-1 flex justify-center items-start overflow-auto" style={{ minWidth: 0 }}>
           <div className="edit-pane">{editor}</div>
@@ -325,15 +322,15 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
       )}
       {(compact ? !sheet : !editLine) && (
         <section className="flex-1 flex flex-col gap-3" style={{ minWidth: 0 }}>
-          <div className="flex items-center gap-2">
-            <button className="btn shrink-0" onClick={() => onBack()} aria-label="Столы"><ArrowLeft size={18} />{!compact && 'Столы'}</button>
+          <div className="order-toolbar flex items-center gap-2">
+            <button className="btn order-tool shrink-0" onClick={() => onBack()} aria-label="Столы" title="К столам"><ArrowLeft size={18} />{!compact && <span>Столы</span>}</button>
             <label className="relative flex-1" style={{ maxWidth: 360 }}>
               <Search size={18} className="muted" style={{ position: 'absolute', left: 12, top: 15 }} aria-hidden />
-              <input className="input" style={{ paddingLeft: 38, paddingRight: q ? 40 : 12 }} placeholder="Поиск блюда" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск блюда" />
-              {q && <button className="btn btn-ghost" style={{ position: 'absolute', right: 0, top: 0, minHeight: 48, padding: '0 10px' }} onClick={() => setQ('')} aria-label="Очистить поиск"><X size={18} /></button>}
+              <input className="input" style={{ paddingLeft: 38, paddingRight: q ? 48 : 12 }} placeholder="Поиск блюда" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск блюда" />
+              {q && <button className="btn btn-ghost btn-icon absolute inset-y-0 right-0" onClick={() => setQ('')} aria-label="Очистить поиск"><X size={18} /></button>}
             </label>
-            {!locked && <button className="btn shrink-0" onClick={() => setDialog('new')} aria-label="Новое блюдо"><Plus size={18} />{!compact && 'Новое'}</button>}
-            {compact && <span className="font-bold whitespace-nowrap">{title}</span>}
+            {!locked && <button className="btn order-tool shrink-0" onClick={() => setDialog('new')} aria-label="Новое блюдо" title="Новое блюдо"><Plus size={18} />{!compact && <span>Новое</span>}</button>}
+            {compact && <span className="order-toolbar-name font-bold">{title}</span>}
           </div>
           {!needle && !wide && (
             <div className="cat-wrap" role="tablist" aria-label="Категории">
@@ -355,7 +352,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
             {!locked && <TopDishes top={top} onPick={pickTop} title="Хиты сегодня" compact />}
             </div>
           )}
-          <div className="pgrid grid gap-3 overflow-auto content-start flex-1" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${compact ? 148 : 176}px, 1fr))`, gridAutoRows: "max-content" }}>
+          <div className="pgrid grid gap-3 overflow-auto content-start flex-1">
             {items.map((m) => <ProductCard key={m.id} item={m} qty={qtyById.get(m.id) ?? 0} onAdd={() => onProduct(m)} hit={hitById.get(m.id)} pulse={pulse?.id === m.id ? pulse.n : undefined} />)}
             {!needle && !locked && items.length > 0 && <NewProductTile onClick={() => setDialog('new')} />}
             {needle && items.length === 0 && <p className="muted p-4">Ничего не найдено</p>}

@@ -46,15 +46,16 @@ export function useTables(): TableRow[] {
   return t && t.length ? [...t].sort((a, b) => a.sortOrder - b.sortOrder) : FALLBACK_TABLES
 }
 
-export function useActiveOrders(): Order[] | undefined {
+export function useActiveOrders(enabled = true): Order[] | undefined {
   const { db } = useRuntime()
   return useLiveQuery(async () => {
+    if (!enabled) return []
     const since = new Date(Date.now() - 3 * 86400_000).toISOString()
     const recent = await db.orders.where('createdAt').above(since).toArray()
     const unpaid = await db.orders.filter((o) => o.paymentStatus === 'unpaid' && o.status !== 'cancelled').toArray()
     const map = new Map([...recent, ...unpaid].map((o) => [o.id, o]))
     return [...map.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  }, [db])
+  }, [db, enabled])
 }
 
 export function useOpenShift(): Shift | null | undefined {

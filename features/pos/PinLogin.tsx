@@ -3,6 +3,7 @@ import { Delete } from 'lucide-react'
 import { useState } from 'react'
 import { useRuntime } from '@/features/app/runtime'
 import { SyncBadge } from './common'
+import { PosClock } from './PosClock'
 
 export function PinLogin() {
   const { login } = useRuntime()
@@ -33,8 +34,9 @@ export function PinLogin() {
       <div className="login-card panel w-full">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
           <h1 className="text-2xl font-bold">Вход</h1>
-          <SyncBadge />
+          <div className="page-head-actions"><SyncBadge compact /><PosClock /></div>
         </div>
+        {process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1' && <p className="muted">Локальная тестовая касса</p>}
         <p className="muted mb-5">Введите PIN сотрудника</p>
         <div className="pin-dots mb-5" aria-label={`Введено ${pin.length} цифр`}>
           {Array.from({ length: Math.max(4, pin.length) }, (_, i) => <i key={i} data-on={i < pin.length || undefined} />)}

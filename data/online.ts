@@ -31,7 +31,8 @@ export async function uploadMenuPhoto(token: string, main: Blob, thumb: Blob, ex
   if (a.error) throw new ServerError(`Фото не загрузилось: ${a.error.message}`, true)
   const b = await store.upload(t.thumb, thumb, opts)
   if (b.error) console.warn('thumb upload', b.error.message) // без миниатюры карточка возьмёт основное фото
-  return store.getPublicUrl(t.path).data.publicUrl
+  const url = store.getPublicUrl(t.path).data.publicUrl
+  return process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1' ? new URL(url).pathname : url
 }
 
 /** Удалить фото из Storage, если оно больше нигде не используется (сервер проверяет и выдаёт талон на удаление). */

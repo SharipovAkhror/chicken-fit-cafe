@@ -39,6 +39,7 @@ export function orderFromRow(r: Row): Order {
     source: r.source,
     dataQuality: r.data_quality ?? [],
     precheckAt: r.precheck_at ?? null,
+    kitchenSentAt: r.kitchen_sent_at ?? null,
     reopenedAt: r.reopened_at ?? null,
     reopenPaidAmount: r.reopen_paid_amount == null ? null : n(r.reopen_paid_amount),
     reopenPaidMethod: r.reopen_paid_method ?? null,
@@ -54,9 +55,12 @@ export function shiftFromRow(r: Row): Shift {
     closedAt: r.closed_at,
     initialCash: n(r.initial_cash),
     countedCash: r.counted_cash,
+    autoWindow: r.auto_window ?? null,
+    openingCashConfirmedAt: r.opening_cash_confirmed_at ?? null,
     status: r.status,
     notes: r.notes,
     zSnapshot: (r.z_snapshot ?? null) as ShiftSummary | null,
+    version: r.version == null ? undefined : n(r.version),
     source: r.source,
   }
 }

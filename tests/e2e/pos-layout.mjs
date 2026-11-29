@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { chromium } from 'playwright'
+
+const base = new URL(process.env.BASE ?? 'http://127.0.0.1:3100')
+assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname), 'Use the local ERP preview')
+const previewOrigins = new Set([base.origin, 'http://127.0.0.1:3101'])
+const pin = process.env.ERP_TEST_PIN ?? '12345678'
+const output = 'test-results/pos-layout'
+mkdirSync(output, { recursive: true })
+const browser = await chromium.launch({ executablePath: process.env.CHROME })
+
+async function assertWithinViewport(locator, width, height) {
+  const box = await locator.boundingBox()
+  assert.ok(box && box.width > 0 && box.height > 0)
+  assert.ok(box.x >= 0 && box.x + box.width <= width + 1, 'Horizontal overflow')
+  assert.ok(box.y >= 0 && box.y + box.height <= height + 1, 'Vertical overflow')
+  return box
+}
+
+function luminance(color) {
+  const channels = color.match(/[0-9.]+/g).slice(0, 3).map((value) => {
+    const n = Number(value) / 255
+    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4
+  })
+  return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
+}
+
+try {
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 720, height: 1280 },
+    { width: 1080, height: 1920 },
+    { width: 1366, height: 768 },
+  ]) {
+    const name = `${viewport.width}x${viewport.height}`
+    const desktop = viewport.width >= 720
+    const context = await browser.newContext({ viewport, reducedMotion: 'reduce' })
+    await context.route('**/*', (route) => {
+      return previewOrigins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort()
+    })
+    const page = await context.newPage()
+    page.setDefaultTimeout(12_000)
+    const errors = []
+    page.on('pageerror', (err) => errors.push(String(err)))
+    await page.clock.setFixedTime(new Date('2026-11-29T12:00:00Z'))
+    await page.goto(new URL('/pos', base).href)
+    for (const digit of pin) await page.getByRole('button', { name: digit, exact: true }).click()
+    await page.getByRole('button', { name: 'Войти' }).click()
+    const nav = page.locator(desktop ? '.app-rail' : '.bottom-nav')
+    await nav.waitFor()
+    const currentTab = nav.getByRole('button', { name: 'Столы', exact: true })
+    for (const button of await nav.getByRole('button').all()) {
+      const box = await assertWithinViewport(button, viewport.width, viewport.height)
+      assert.ok(box.width >= 44 && box.height >= 44, 'Navigation target is smaller than 44px')
+    }
+    const colors = await currentTab.evaluate((button) => {
+      const style = getComputedStyle(button)
+      return [style.color, style.backgroundColor]
+    })
+    const lightness = colors.map(luminance).sort((a, b) => b - a)
+    assert.ok((lightness[0] + 0.05) / (lightness[1] + 0.05) >= 4.5, 'Active navigation below AA contrast')
+
+    const clock = page.locator('.page-head .pos-clock time')
+    await clock.filter({ hasText: '17:00:00' }).waitFor()
+    await page.clock.setFixedTime(new Date('2026-11-29T12:00:01Z'))
+    await clock.filter({ hasText: '17:00:01' }).waitFor()
+    await assertWithinViewport(clock, viewport.width, viewport.height)
+    await page.screenshot({ path: `${output}/${name}-tables.png` })
+    await page.getByRole('button', { name: /^Стол 1,/ }).click()
+    const search = page.getByRole('textbox', { name: 'Поиск блюда' })
+    const searchBox = await assertWithinViewport(search, viewport.width, viewport.height)
+    assert.ok(searchBox.width >= 130, 'Search field must have room for its label')
+    await assertWithinViewport(clock, viewport.width, viewport.height)
+    const grid = await assertWithinViewport(page.locator('.pgrid'), viewport.width, viewport.height)
+    if (desktop) {
+      const columns = await page.locator('.pgrid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+      assert.ok(columns >= 2, 'The product grid should fit at least two columns')
+      const ticket = await assertWithinViewport(page.locator('.order-workspace > .ticket'), viewport.width, viewport.height)
+      assert.ok(grid.x + grid.width <= ticket.x, 'The menu and ticket must fit side by side')
+      const fullscreen = page.getByRole('button', { name: 'На весь экран' })
+      await fullscreen.click()
+      await page.getByRole('button', { name: 'Выйти из полноэкранного режима' }).waitFor()
+      assert.ok(await page.evaluate(() => !!document.fullscreenElement))
+      await assertWithinViewport(clock, viewport.width, viewport.height)
+      await page.getByRole('button', { name: 'Выйти из полноэкранного режима' }).click()
+      await fullscreen.waitFor()
+    } else {
+      await assertWithinViewport(page.getByRole('button', { name: /^Заказ · / }), viewport.width, viewport.height)
+    }
+    await page.screenshot({ path: `${output}/${name}-order.png` })
+    assert.deepEqual(errors, [])
+    console.log(`PASS ${name} navigation, clock and order layout`)
+    await context.close()
+  }
+} finally {
+  await browser.close()
+}
