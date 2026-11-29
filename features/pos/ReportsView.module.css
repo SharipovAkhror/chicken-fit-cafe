@@ -1,4 +1,6 @@
 .controls, .breakdown { display: grid; gap: 14px; padding: 16px; }
+.breakdown summary { min-height: 44px; display: list-item; align-content: center; cursor: pointer; }
+.breakdown summary + .counts { margin-top: 8px; }
 .scope, .shortcuts { display: flex; flex-wrap: wrap; gap: 8px; }
 .scope button[aria-pressed='true'] {
   background: var(--primary);

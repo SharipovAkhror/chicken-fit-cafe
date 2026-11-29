@@ -9,6 +9,7 @@ import type { Paper } from './receipt-v1'
 import { TablesAdmin } from './TablesAdmin'
 import { DeviceNameSection, PinAdminSection } from './StaffSettings'
 import { SyncBadge } from './common'
+import { DataHealth } from './DataHealth'
 
 const ROLE: Record<string, string> = { admin: 'Администратор', cashier: 'Кассир', kitchen: 'Кухня' }
 
@@ -21,6 +22,7 @@ export function SettingsView({ paper, setPaper, rescue }: { paper: Paper; setPap
   const isAdmin = session?.staff.role === 'admin'
   return (
     <div className="page grid gap-5" style={{ maxWidth: 820 }}>
+      {session?.staff.role !== 'kitchen' && <DataHealth />}
       <section className="panel p-4 grid gap-3" aria-labelledby="s-print">
         <h2 id="s-print" className="section-title"><Printer size={20} aria-hidden />Печать</h2>
         <div className="setting-row">

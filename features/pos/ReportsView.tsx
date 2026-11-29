@@ -32,6 +32,7 @@ const RANKINGS: Record<Ranking, { label: string; title: string; value: (item: Sa
 const today = () => businessDate(new Date().toISOString())
 const moveDays = (d: string, days: number) => new Date(Date.parse(d) + days * 86400_000).toISOString().slice(0, 10)
 const quantity = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 })
+const receivedTime = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Asia/Samarkand', hour: '2-digit', minute: '2-digit' })
 
 function itemQuantity(item: Sales['by_item'][number]) {
   if (item.weight_kg == null && item.portion_qty == null) return quantity.format(item.qty)
@@ -43,17 +44,18 @@ function itemQuantity(item: Sales['by_item'][number]) {
 
 export function ReportsView() {
   const { session } = useRuntime()
-  const { online, pending } = useSyncState()
+  const { online, pending, blocked } = useSyncState()
   const token = session?.token
   const [from, setFrom] = useState(today)
   const [to, setTo] = useState(today)
   const [reload, setReload] = useState(0)
   const [tab, setTab] = useState<'sales' | 'operations'>('sales')
   const [rank, setRank] = useState<Ranking>('revenue')
-  const [result, setResult] = useState<{ key: string; sales?: Sales; operations?: Operations; error?: boolean } | null>(null)
+  const [result, setResult] = useState<{ key: string; at?: number; sales?: Sales; operations?: Operations; error?: boolean } | null>(null)
   const valid = !!from && !!to && from <= to && Date.parse(to) - Date.parse(from) <= 365 * 86400_000
   const key = `${tab}:${from}:${to}:${reload}`
   const current = result?.key === key && valid && online ? result : null
+  const sending = pending > blocked
   useEffect(() => {
     if (!token || !valid || !online) return
     let active = true
@@ -62,12 +64,12 @@ export function ReportsView() {
         ? api.reportSales(token, from, to).then((sales) => ({ sales: sales as unknown as Sales }))
         : rpc<Operations>('report_service_patterns', { p_token: token, p_from: from, p_to: to }).then((operations) => ({ operations }))
       request.then(
-        (data) => { if (active) setResult({ key, ...data }) },
+        (data) => { if (active) setResult({ key, at: Date.now(), ...data }) },
         () => { if (active) setResult({ key, error: true }) },
       )
-    }, 180)
+    }, sending ? 600 : 180)
     return () => { active = false; clearTimeout(timer) }
-  }, [token, from, to, valid, key, online, tab])
+  }, [token, from, to, valid, key, online, tab, sending])
   const preset = (a: string, b: string) => { setFrom(a); setTo(b) }
   const data = current?.sales
   const byRank = RANKINGS[rank]
@@ -96,9 +98,12 @@ export function ReportsView() {
       {process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1' && <p className="muted">Тестовые операции этой кассы.</p>}
       {!valid && <p role="alert" className="banner banner-warn">Укажите даты по порядку и выберите период до 366 дней.</p>}
       {!online && <p role="status" className="banner banner-warn">Для загрузки отчёта требуется интернет.</p>}
-      {online && pending > 0 && <p role="status" className="banner banner-warn">В кассе есть неотправленные изменения. Обновите отчёт после синхронизации.</p>}
+      {online && pending > 0 && <p role="status" className="banner banner-warn">
+        В отчёт ещё могут не войти изменения с этой кассы. Ждут отправки {pending - blocked}, требуют проверки {blocked}.
+      </p>}
       {online && valid && !current && <p role="status" className="muted">Загружаем отчёт…</p>}
       {current?.error && <p role="alert" className="banner banner-danger">Отчёт не загрузился. Нажмите «Обновить».</p>}
+      {current?.at && <p className="muted">Данные получены с сервера в {receivedTime.format(current.at)} по Самарканду.</p>}
       {data && <>
         {data.quality.earliest_any_day && from < data.quality.earliest_any_day && (
           <p className="banner banner-warn">Серверная история начинается {data.quality.earliest_any_day}.</p>
@@ -117,7 +122,9 @@ export function ReportsView() {
             ))}
           <div className="panel p-3"><div className="muted">Оплачено заказов</div><div className="text-2xl font-bold">{data.totals.orders}</div>
             <p className="muted">Отменено {data.totals.cancelled} · открыто {data.totals.unpaid_open}</p></div>
+          <div className="panel p-3"><div className="muted">Средний чек</div><div className="text-2xl font-bold tabular-nums">{data.totals.orders > 0 ? formatUZS(Math.round(data.totals.revenue / data.totals.orders)) : '—'}</div></div>
         </div>
+        <RevenueBreakdown data={data} />
         {data.by_day.length === 0 ? <p className="muted">За выбранный период нет оплаченных заказов.</p> : (
           <section className="panel p-4 overflow-auto">
             <h2 className="font-bold mb-1">По дням</h2>
@@ -151,6 +158,25 @@ export function ReportsView() {
       </>}
       {current?.operations && <ServicePatterns data={current.operations} />}
     </div>
+  )
+}
+
+function RevenueBreakdown({ data }: { data: Sales }) {
+  const { delivery, unallocated, revenue } = data.totals
+  if (delivery == null || unallocated == null || data.totals.orders === 0) return null
+  const dishes = data.by_item.reduce((sum, item) => sum + item.net, 0)
+  const difference = revenue - (dishes + delivery + unallocated)
+  return (
+    <details className={`panel ${styles.breakdown}`}>
+      <summary className="font-bold">Как сходится выручка</summary>
+      <dl className={styles.counts}>
+        <div><dt>Блюда после скидок</dt><dd>{formatUZS(dishes)} сум</dd></div>
+        <div><dt>Доставка</dt><dd>{formatUZS(delivery)} сум</dd></div>
+        <div><dt>Без детализации по блюдам</dt><dd>{formatUZS(unallocated)} сум</dd></div>
+        <div><dt>Выручка в отчёте</dt><dd>{formatUZS(revenue)} сум</dd></div>
+      </dl>
+      {difference !== 0 && <p role="alert" className="banner banner-warn">Разница {formatUZS(difference)} сум. Сверьте заказы за этот период.</p>}
+    </details>
   )
 }
 
