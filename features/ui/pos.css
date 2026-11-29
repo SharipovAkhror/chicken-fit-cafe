@@ -11,14 +11,14 @@
  *   --brand #C95530 / #E06A42 — исходный цвет для нетекстовых элементов (рамки, индикаторы, знак).
  */
 .pos {
-  --bg: #F3EFE9; --surface: #FDFCF9; --surface-2: #EEE8E0; --text: #28211D; --muted: #665F5A;
+  --bg: #F0F2F4; --surface: #FFFFFF; --surface-2: #E8EDF2; --text: #222B34; --muted: #55616D;
   --brand: #C95530; --primary: #B34A28; --on-primary: #FDFCF9; --primary-ink: #A8452A;
   --accent: #5C6940; --success: #1B7A4B; --warning: #8A5800; --danger: #9F1D35; --info: #1F5FA8;
-  --border: #D9D3CB; --border-strong: #8C847D;
+  --border: #D0D7DE; --border-strong: #7C8893;
   /* v2.3: форма, тени, движение */
   --r-sm: 10px; --r: 14px; --r-lg: 20px;
   /* v3: графитовая навигация, мягкие оттенки состояний столов */
-  --nav: #28211D; --nav-text: #CFC6BE; --nav-active: var(--primary); --nav-on-active: var(--on-primary);
+  --nav: #203247; --nav-text: #D3DFEB; --nav-active: #F0F5FA; --nav-on-active: #203247;
   --busy-bg: #FBEDE6; --busy-line: #C95530; --billed-bg: #EEF1E6; --billed-line: #667447;
   --ring: 0 0 0 1px var(--border);
   --shadow-1: 0 1px 2px rgba(40, 33, 29, .06), 0 0 0 1px var(--border);
@@ -39,7 +39,7 @@
   --brand: #E06A42; --primary: #E06A42; --on-primary: #1A1614; --primary-ink: #EA845F;
   --accent: #8A9A5B; --success: #6CC596; --warning: #E6BE6A; --danger: #F08A9A; --info: #8DB8F0;
   --border: #3A332E; --border-strong: #7D736C;
-  --nav: #120F0D; --nav-text: #B5ACA5;
+  --nav: #182635; --nav-text: #D3DFEB;
   --busy-bg: #3A2620; --busy-line: #E06A42; --billed-bg: #2C3123; --billed-line: #8A9A5B;
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .3), 0 0 0 1px var(--border);
   --shadow-2: 0 2px 8px rgba(0, 0, 0, .35), 0 0 0 1px var(--border);
@@ -391,9 +391,6 @@
 .pos .photo-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pos .photo-ph { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--muted); font-weight: 600; }
 .pos .photo-busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px; background: color-mix(in srgb, var(--surface) 80%, transparent); font-weight: 600; }
-.pos .pin-dots { display: flex; justify-content: center; gap: 12px; min-height: 20px; }
-.pos .pin-dots i { width: 14px; height: 14px; border-radius: 999px; box-shadow: inset 0 0 0 2px var(--border-strong); }
-.pos .pin-dots i[data-on] { background: var(--text); box-shadow: none; }
 /* настройки */
 .pos .section-title { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 700; }
 .pos .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 56px; border-top: 1px solid var(--border); padding-top: 10px; }
@@ -467,13 +464,14 @@
 .pos .tables-summary span { min-height: 36px; padding: 0 12px; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-1); color: var(--text); font-weight: 600; }
 .pos .zone-title { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .pos .zone-meta { font-size: 12px; font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--muted); }
-.pos .zone-bar { flex: 1; max-width: 160px; height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
-.pos .zone-bar i { display: block; height: 100%; background: var(--brand); border-radius: 999px; transition: width var(--t-slow) var(--ease-out); }
 .pos .tgrid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
 .pos .tgrid-wide { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+@media (min-width: 720px) and (orientation: portrait) {
+  .pos .tgrid:not(.tgrid-wide) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 /* карточка стола v3.1 */
 .pos .tcard { min-height: 168px; gap: 6px; overflow: hidden; position: relative; }
-.pos .tcard[data-state='free'] { background: linear-gradient(160deg, var(--surface) 55%, color-mix(in srgb, var(--surface-2) 70%, var(--surface))); box-shadow: inset 0 0 0 1px var(--border); }
+.pos .tcard[data-state='free'] { min-height: 132px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); }
 .pos .tcard[data-state='busy'] { background: linear-gradient(155deg, var(--tint-brand), color-mix(in srgb, var(--tint-brand) 40%, var(--surface)) 80%); box-shadow: inset 4px 0 0 var(--busy-line), 0 6px 18px -12px rgba(201, 85, 48, .55), var(--shadow-1); }
 .pos .tcard[data-state='billed'] { background: linear-gradient(155deg, var(--tint-olive), color-mix(in srgb, var(--tint-olive) 40%, var(--surface)) 80%); box-shadow: inset 4px 0 0 var(--billed-line), 0 6px 18px -12px rgba(102, 116, 71, .55), var(--shadow-1); }
 .pos .tcard-num { font-size: 34px; font-weight: 800; }
@@ -502,15 +500,11 @@
 .pos .ttimer[data-tone='warn'] { color: var(--warn); } .pos .ttimer[data-tone='warn'] i { background: #D99A1E; }
 .pos .ttimer[data-tone='late'] { color: var(--late); } .pos .ttimer[data-tone='late'] i { background: var(--late); animation: pos-breathe 2.4s ease-in-out infinite; }
 @keyframes pos-breathe { 50% { opacity: .55; } }
-.pos .tart { position: absolute; right: 8px; bottom: 34px; width: 76px; height: 76px; opacity: .9; pointer-events: none; }
-.pos .tart-table { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.2; stroke-opacity: .45; }
-.pos .tart-chair { fill: color-mix(in srgb, var(--accent) 22%, var(--surface)); }
-.pos .tcard[data-state='free'] .tcard-foot { position: relative; z-index: 1; flex-direction: column; align-items: flex-start; gap: 2px; }
+.pos .tcard[data-state='free'] .tcard-foot { flex-direction: column; align-items: flex-start; gap: 2px; }
 .pos .tcard-seats { font-size: 13px; color: var(--muted); font-weight: 600; }
 .pos .tcard[data-state='free'] .tcard-open { display: inline-flex; align-items: center; gap: 4px; color: var(--primary-ink); font-weight: 700; font-size: 14px; }
-.pos .tcard[data-state='free']:active .tart-chair { fill: var(--brand); }
 /* пустые состояния */
-.pos .empty-card { display: flex; align-items: center; gap: 14px; padding: 16px 18px; border-radius: var(--r-lg); background: repeating-linear-gradient(135deg, transparent 0 10px, color-mix(in srgb, var(--surface-2) 55%, transparent) 10px 20px), var(--surface); box-shadow: inset 0 0 0 1.5px var(--border); }
+.pos .empty-card { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: var(--r); background: var(--surface); box-shadow: var(--ring); }
 .pos .empty-ico { width: 48px; height: 48px; border-radius: 16px; display: inline-flex; align-items: center; justify-content: center; background: var(--tint-brand); color: var(--primary-ink); flex-shrink: 0; }
 .pos .empty-ico-lg { width: 72px; height: 72px; border-radius: 24px; }
 /* правая колонка: хиты, по часам */
@@ -594,17 +588,12 @@
   .pos *, .pos *::before, .pos *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
   .pos .btn:active, .pos .pcard:active, .pos .tcard:active, .pos .tile:active { transform: none !important; }
 }
-/* вход по PIN: слева бренд (графит), справа клавиатура; на телефоне — только клавиатура */
-.pos .login { min-height: 100dvh; display: grid; grid-template-columns: 1fr; place-items: center; padding: 16px; }
-.pos .login-brand { display: none; }
-.pos .login-card { max-width: 400px; padding: 28px; border-radius: var(--r-lg); }
-@media (min-width: 900px) and (orientation: landscape) {
-  .pos .login { grid-template-columns: minmax(320px, 40%) 1fr; padding: 0; }
-  .pos .login-brand { display: flex; flex-direction: column; justify-content: center; gap: 16px; padding: 48px; align-self: stretch; width: 100%; background: var(--nav); color: #FDFCF9; }
-  .pos .login-brand-name { font-size: 44px; font-weight: 800; letter-spacing: -0.03em; }
-  .pos .login-brand-name span { color: #E06A42; }
-  .pos .login-brand-sub { color: var(--nav-text); font-size: 18px; }
-}
+.pos .login { min-height: 100dvh; display: grid; place-items: center; padding: 20px 16px; }
+.pos .login-card { display: grid; gap: 16px; max-width: 390px; padding: clamp(18px, 5vw, 28px); }
+.pos .login-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.pos .login-title { font-size: 26px; font-weight: 700; line-height: 1.2; }
+.pos .login-field { display: grid; gap: 6px; font-weight: 600; }
+.pos .login-field input { font-size: 20px; letter-spacing: .15em; }
 .pos .tcard-kitchen { font-weight: 600; color: var(--info); }
 /* телефон: категории — одна строка с горизонтальной прокруткой (привычный жест), не 6 строк чипов */
 @media (max-width: 600px) {

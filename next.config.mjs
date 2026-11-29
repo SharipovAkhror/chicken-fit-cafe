@@ -5,10 +5,10 @@ const nextConfig = {
   ...(process.env.CHICKENFIT_LOCAL_PREVIEW === '1' ? {
     distDir: '.next-preview',
     async rewrites() {
-      return [{
-        source: '/storage/v1/object/public/:path*',
-        destination: 'http://127.0.0.1:3101/storage/v1/object/public/:path*',
-      }]
+      return ['rest/v1/rpc', 'storage/v1'].map((path) => ({
+        source: `/${path}/:resource*`,
+        destination: `http://127.0.0.1:3101/${path}/:resource*`,
+      }))
     },
   } : {}),
   images: { unoptimized: true },

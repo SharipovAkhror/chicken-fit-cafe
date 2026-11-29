@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 
-const base = 'http://127.0.0.1:3100'
-const rpc = 'http://127.0.0.1:3101/rest/v1/rpc/'
-const origins = new Set([base, new URL(rpc).origin])
+const server = new URL(process.env.BASE ?? 'http://127.0.0.1:3100')
+assert.ok(['127.0.0.1', 'localhost'].includes(server.hostname), 'Use the local preview')
+const base = server.origin
+const rpc = base + '/rest/v1/rpc/'
 const browser = await chromium.launch({ executablePath: process.env.CHROME })
 const errors = []
 const dish = 'Борщ домашний'
@@ -13,16 +14,18 @@ async function login(path, pin) {
     viewport: { width: 1080, height: 1920 },
     serviceWorkers: 'block',
   })
-  await context.route('**/*', (route) => origins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort())
+  await context.route('**/*', (route) => new URL(route.request().url()).origin === base ? route.continue() : route.abort())
   await context.routeWebSocket('**/*', (socket) => socket.close())
   await context.addInitScript(() => { window.print = () => {} })
   const page = await context.newPage()
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto(base + path)
-  for (const digit of pin) await page.getByRole('button', { name: digit, exact: true }).click()
+  const field = page.getByLabel('PIN сотрудника')
+  if (path === '/pos') await field.fill(pin)
+  else for (const digit of pin) await page.getByRole('button', { name: digit, exact: true }).click()
   const [response] = await Promise.all([
     page.waitForResponse((response) => response.url() === rpc + 'pos_login' && response.request().method() === 'POST'),
-    page.getByRole('button', { name: 'Войти', exact: true }).click(),
+    path === '/pos' ? field.press('Enter') : page.getByRole('button', { name: 'Войти', exact: true }).click(),
   ])
   assert.ok(response.ok(), 'Вход через локальный RPC')
   return page
@@ -75,6 +78,10 @@ try {
   await till.getByRole('button', { name: new RegExp('^' + dish + ',') }).click()
   const main = till.getByRole('main')
   await main.getByRole('button', { name: 'Кухня', exact: true }).click()
+  await till.getByRole('button', { name: new RegExp('^' + table + ', занят,') }).waitFor()
+  await nav('Кухня')
+  await main.getByRole('listitem').getByText('1 × ' + dish, { exact: true }).first().waitFor()
+  await nav('Столы')
   await till.getByRole('button', { name: new RegExp('^' + table + ', занят,') }).click()
   const payButton = main.getByRole('button', { name: /^Оплатить/ })
   const amount = money((await payButton.innerText()).match(/([\d\s]+)\s+сум/)[1])

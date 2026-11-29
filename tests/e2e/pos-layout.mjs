@@ -4,7 +4,6 @@ import { chromium } from 'playwright'
 
 const base = new URL(process.env.BASE ?? 'http://127.0.0.1:3100')
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname), 'Use the local ERP preview')
-const previewOrigins = new Set([base.origin, 'http://127.0.0.1:3101'])
 const pin = process.env.ERP_TEST_PIN ?? '12345678'
 const output = 'test-results/pos-layout'
 mkdirSync(output, { recursive: true })
@@ -37,7 +36,7 @@ try {
     const desktop = viewport.width >= 720
     const context = await browser.newContext({ viewport, reducedMotion: 'reduce' })
     await context.route('**/*', (route) => {
-      return previewOrigins.has(new URL(route.request().url()).origin) ? route.continue() : route.abort()
+      return base.origin === new URL(route.request().url()).origin ? route.continue() : route.abort()
     })
     const page = await context.newPage()
     page.setDefaultTimeout(12_000)
@@ -45,11 +44,15 @@ try {
     page.on('pageerror', (err) => errors.push(String(err)))
     await page.clock.setFixedTime(new Date('2026-11-29T12:00:00Z'))
     await page.goto(new URL('/pos', base).href)
+    await page.getByLabel('PIN сотрудника').waitFor()
+    assert.equal(await page.locator('link[rel=icon]').getAttribute('href'), '/pos-mark.svg')
+    await page.screenshot({ path: `${output}/${name}-login.png` })
     for (const digit of pin) await page.getByRole('button', { name: digit, exact: true }).click()
     await page.getByRole('button', { name: 'Войти' }).click()
     const nav = page.locator(desktop ? '.app-rail' : '.bottom-nav')
     await nav.waitFor()
     const currentTab = nav.getByRole('button', { name: 'Столы', exact: true })
+    await nav.getByRole('button', { name: 'Кухня', exact: true }).waitFor()
     for (const button of await nav.getByRole('button').all()) {
       const box = await assertWithinViewport(button, viewport.width, viewport.height)
       assert.ok(box.width >= 44 && box.height >= 44, 'Navigation target is smaller than 44px')
@@ -66,6 +69,10 @@ try {
     await page.clock.setFixedTime(new Date('2026-11-29T12:00:01Z'))
     await clock.filter({ hasText: '17:00:01' }).waitFor()
     await assertWithinViewport(clock, viewport.width, viewport.height)
+    if (desktop && viewport.height > viewport.width) {
+      const columns = await page.locator('.tgrid:not(.tgrid-wide)').first().evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+      assert.equal(columns, 3, 'Use balanced table rows on a portrait display')
+    }
     await page.screenshot({ path: `${output}/${name}-tables.png` })
     await page.getByRole('button', { name: /^Стол 1,/ }).click()
     const search = page.getByRole('textbox', { name: 'Поиск блюда' })

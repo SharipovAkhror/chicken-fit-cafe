@@ -40,10 +40,15 @@ export class ServerError extends Error {
 export const supabaseConfigured = (): boolean =>
   Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
 
+export function supabaseUrl(): string | undefined {
+  if (process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1' && typeof window !== 'undefined') return window.location.origin
+  return process.env.NEXT_PUBLIC_SUPABASE_URL
+}
+
 let client: SupabaseClient | null = null
 function sb(): SupabaseClient {
   if (!client) {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+    const url = supabaseUrl()
     const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
     if (!url || !key) throw new ServerError('Сервер не настроен (нет NEXT_PUBLIC_SUPABASE_URL)', false, 'not_configured')
     client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
@@ -75,6 +80,7 @@ export const supabaseApi: Api = {
   reportShift: (token, shiftId) => rpc('report_shift', { p_token: token, p_shift_id: shiftId }),
   reportSales: (token, from, to) => rpc('report_sales', { p_token: token, p_from: from, p_to: to }),
   subscribe(onChange) {
+    if (process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1') return () => {}
     // Broadcast-сигнал без данных (только entity/id/op): по нему делаем pull через RPC.
     const ch = sb()
       .channel('cf-sync')

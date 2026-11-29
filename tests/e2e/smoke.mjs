@@ -136,7 +136,9 @@ const legacyFixture = {
 /** Все запросы к Supabase перехватываются: RPC — поддельный сервер, REST/realtime — блок. Реальная БД не используется. */
 async function mockSupabase(ctx) {
   const server = fakeServer()
-  await ctx.route(/(?:\.supabase\.co\/|127\.0\.0\.1:3101\/)/, async (route) => {
+  const origin = new URL(BASE).origin
+  await ctx.route((url) => url.hostname.endsWith('.supabase.co') ||
+    (url.origin === origin && /^\/(?:rest\/v1\/rpc|storage\/v1\/object\/menu-photos)\//.test(url.pathname)), async (route) => {
     const url = route.request().url()
     if (url.includes('/storage/v1/object/menu-photos/')) { const buf = route.request().postDataBuffer() || Buffer.alloc(0); (server.st.uploads ||= []).push({ url, webp: buf.includes('image/webp'), size: buf.length }); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ Key: url.split('/object/')[1] }) }) }
     if (!url.includes('/rest/v1/rpc/')) return route.abort()
@@ -172,7 +174,7 @@ async function run() {
       ? page.waitForResponse((response) => response.url().endsWith('/rest/v1/rpc/rescue_store_snapshot'))
       : null
     await page.goto(`${BASE}/pos`)
-    await page.getByText('Введите PIN сотрудника').waitFor()
+    await page.getByLabel('PIN сотрудника').waitFor()
     if (snapshotResponse) check('снимок legacy отправлен до входа', (await snapshotResponse).ok() && st.snapshots.size === 1)
     await page.screenshot({ path: `${OUT}/${vp.tag}-01-pin.png` })
     for (const d of '0000') await page.getByRole('button', { name: d, exact: true }).click()
@@ -541,13 +543,13 @@ async function run() {
     page.nav = (name) => page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name, exact: true }).click()
     { const shot = page.screenshot.bind(page); page.screenshot = (o = {}) => shot({ animations: 'disabled', ...o }) }
     await page.goto(`${BASE}/pos`)
-    await page.getByText('Введите PIN сотрудника').waitFor()
+    await page.getByLabel('PIN сотрудника').waitFor()
     await page.waitForTimeout(500)
     await page.evaluate(async () => {
       await new Promise((res) => { const r = indexedDB.open('cf2'); r.onsuccess = () => { const db = r.result; const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put({ key: 'theme', value: 'dark' }); tx.oncomplete = res; tx.onerror = res } ; r.onerror = res })
     })
     await page.reload()
-    await page.getByText('Введите PIN сотрудника').waitFor()
+    await page.getByLabel('PIN сотрудника').waitFor()
     await page.screenshot({ path: `${OUT}/pos-1366-12-pin-dark.png` })
     for (const d of '12345678') await page.getByRole('button', { name: d, exact: true }).click()
     await page.getByRole('button', { name: 'Войти' }).click()
@@ -576,7 +578,7 @@ async function run() {
     { const shot = page.screenshot.bind(page); page.screenshot = (o = {}) => shot({ animations: 'disabled', ...o }) }
     page.nav = (name) => page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name, exact: true }).click()
     await page.goto(`${BASE}/pos`)
-    await page.getByText('Введите PIN сотрудника').waitFor()
+    await page.getByLabel('PIN сотрудника').waitFor()
     await page.screenshot({ path: `${OUT}/tab-1180-01-pin.png` })
     for (const d of '1234') await page.getByRole('button', { name: d, exact: true }).click()
     await page.getByRole('button', { name: 'Войти' }).click()

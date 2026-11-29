@@ -50,11 +50,11 @@ function Gate() {
 function KitchenGate() {
   const { ready, session, logout } = useRuntime()
   if (!ready) return null
-  if (!session) return <PinLogin />
+  if (!session) return <PinLogin kitchen />
   return (
     <div className="min-h-dvh flex flex-col">
       <header className="page-head">
-        <strong className="text-lg flex items-center gap-2"><img src="/logo-mark.svg" alt="" width={28} height={28} style={{ borderRadius: 7 }} />Кухня · Chicken<span className="brand-mark" style={{ marginLeft: -6 }}>Fit</span></strong>
+        <h1 className="page-title flex items-center gap-3"><img src="/pos-mark.svg" alt="" width={32} height={32} />Кухня</h1>
         <div className="page-head-actions"><SyncBadge compact /><PosClock fullscreen /><button className="btn btn-ghost btn-icon" onClick={logout} aria-label="Выйти"><LogOut size={18} aria-hidden /></button></div>
       </header>
       <KitchenView />
@@ -81,8 +81,7 @@ function useMedia(q: string) {
   return c
 }
 
-const TITLE: Record<Tab, string> = { tables: 'Зал', history: 'Заказы', kitchen: 'Кухня', menu: 'Меню', shift: 'Смена', reports: 'Отчёты', debts: 'Долги', settings: 'Настройки' }
-const ROLE: Record<string, string> = { admin: 'Администратор', cashier: 'Кассир', kitchen: 'Кухня' }
+const TITLE: Record<Tab, string> = { tables: 'Столы', history: 'Заказы', kitchen: 'Кухня', menu: 'Меню', shift: 'Смена', reports: 'Отчёты', debts: 'Долги', settings: 'Настройки' }
 const hhmm = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Samarkand' })
 
 function PosApp() {
@@ -114,8 +113,8 @@ function PosApp() {
   const tabs: Array<{ id: Tab; label: string; icon: React.ReactNode; show: boolean; primary?: boolean }> = [
     { id: 'tables', label: 'Столы', icon: <LayoutGrid size={22} />, show: role !== 'kitchen', primary: true },
     { id: 'history', label: 'Заказы', icon: <History size={22} />, show: role !== 'kitchen', primary: true },
-    { id: 'kitchen', label: 'Кухня', icon: <ChefHat size={22} />, show: true },
-    { id: 'menu', label: 'Меню', icon: <BookOpen size={22} />, show: role !== 'kitchen', primary: true },
+    { id: 'kitchen', label: 'Кухня', icon: <ChefHat size={22} />, show: true, primary: true },
+    { id: 'menu', label: 'Меню', icon: <BookOpen size={22} />, show: role !== 'kitchen' },
     { id: 'shift', label: 'Смена', icon: <Wallet size={22} />, show: role !== 'kitchen', primary: true },
     { id: 'reports', label: 'Отчёты', icon: <BarChart3 size={22} />, show: isAdmin },
     { id: 'debts', label: 'Долги', icon: <NotebookPen size={22} />, show: role !== 'kitchen' },
@@ -129,17 +128,15 @@ function PosApp() {
   )
   const bottom = shown.length > 5 ? shown.filter((t) => t.primary) : shown
   const extra = shown.filter((t) => !bottom.includes(t))
-  const pendingOpen = orders.filter((o) => isActive(o) && o.number).length
-
   const shiftChip = role === 'kitchen' || tab === 'shift' ? null : shift
-    ? <button className="chip chip-ok" onClick={() => go('shift')}><span className="dot" data-state="ok" />{compact ? `с ${hhmm(shift.openedAt)}` : `Смена${shift.number ? ` №${shift.number}` : ''} · с ${hhmm(shift.openedAt)}`}</button>
+    ? <button className="chip chip-ok" onClick={() => go('shift')}>{compact ? `С ${hhmm(shift.openedAt)}` : `Смена${shift.number ? ` №${shift.number}` : ''} с ${hhmm(shift.openedAt)}`}</button>
     : shift === null ? <button className="chip" onClick={() => go('shift')}>Смена</button> : null
 
   return (
     <div className="shell">
       {!compact && (
         <nav className="app-rail" aria-label="Разделы">
-          <img src="/logo-mark.svg" alt="Chicken Fit" width={40} height={40} className="rail-logo" />
+          <img src="/pos-mark.svg" alt="Chicken Fit" width={40} height={40} className="rail-logo" />
           <div className="rail-items">{shown.map(navBtn)}</div>
           <button className="rail-user" onClick={logout} title="Выйти" aria-label={`Выйти (${session?.staff.name})`}>
             <span className="avatar" aria-hidden>{session?.staff.name?.slice(0, 1).toUpperCase()}</span>
@@ -150,10 +147,9 @@ function PosApp() {
       )}
       <div className="shell-main">
         <header className="page-head">
-          {compact && <img className="page-head-logo" src="/logo-mark.svg" alt="" width={32} height={32} />}
+          {compact && <img className="page-head-logo" src="/pos-mark.svg" alt="" width={32} height={32} />}
           <div className="min-w-0 flex-1">
             <h1 className="page-title">{current ? 'Заказ' : TITLE[tab]}</h1>
-            {!current && !compact && <div className="page-sub">{[session?.staff.name, ROLE[role ?? '']].filter((x, i, a) => x && a.indexOf(x) === i).join(' · ')}{tab === 'tables' && pendingOpen ? ` · открытых заказов: ${pendingOpen}` : ''}</div>}
           </div>
           <div className="page-head-actions">
             {!current && shiftChip}

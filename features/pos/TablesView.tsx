@@ -31,20 +31,6 @@ function preview(os: Order[]): string {
 }
 const kitchenNote = (o: Order) => (o.status === 'sent' || o.status === 'cooking' || o.status === 'ready' ? STATUS_LABEL[o.status] : null)
 
-/** Иллюстрация свободного стола: стол и стулья по числу мест (до 8). */
-function TableArt({ seats }: { seats: number }) {
-  const n = Math.min(8, Math.max(2, seats))
-  return (
-    <svg className="tart" viewBox="0 0 64 64" aria-hidden>
-      {Array.from({ length: n }, (_, i) => {
-        const a = (i / n) * Math.PI * 2 - Math.PI / 2
-        return <circle key={i} cx={32 + Math.cos(a) * 25} cy={32 + Math.sin(a) * 25} r="5" className="tart-chair" />
-      })}
-      <circle cx="32" cy="32" r="15" className="tart-table" />
-    </svg>
-  )
-}
-
 type Dlg = { kind: 'move' | 'merge' | 'cancel'; order: Order; reason?: string } | null
 
 export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
@@ -107,7 +93,6 @@ export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
                 <h2 className="zone-title">
                   <span>{z}</span>
                   <span className="zone-meta">{zBusy ? `занято ${zBusy} из ${zt.length}` : `все ${zt.length} свободны`}</span>
-                  <span className="zone-bar" aria-hidden><i style={{ width: `${(zBusy / Math.max(1, zt.length)) * 100}%` }} /></span>
                 </h2>
                 <div className="tgrid">
                   {zt.map((t) => {
@@ -142,10 +127,7 @@ export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
                               </span>
                             </>
                           ) : (
-                            <>
-                              <TableArt seats={t.seats ?? 4} />
-                              <span className="tcard-foot"><span className="tcard-seats">{seatsLabel(t.seats ?? 4)}</span><span className="tcard-open"><Plus size={16} aria-hidden />Открыть заказ</span></span>
-                            </>
+                            <span className="tcard-foot"><span className="tcard-seats">{seatsLabel(t.seats ?? 4)}</span><span className="tcard-open"><Plus size={16} aria-hidden />Открыть заказ</span></span>
                           )}
                         </button>
                         {busy && (

@@ -67,8 +67,8 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
       setDeviceLabel(r.token, label).then((x) => { if ('ok' in x) storeDeviceLabel(label) }).catch(() => {})
       void getEngine().sync()
       return null
-    } catch (e) {
-      return navigator.onLine ? `Ошибка входа: ${(e as Error).message}` : 'Нет интернета. Вход по PIN требует связи (один раз за смену).'
+    } catch {
+      return 'Сервер кассы недоступен. Обновите страницу и повторите вход.'
     }
   }, [db, deviceId])
 

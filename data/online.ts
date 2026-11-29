@@ -3,12 +3,12 @@
  * возобновление оплаченного заказа (без PIN — решение владельца 06.10). Миграции 0012/0013. Без сервера — понятная ошибка, касса продолжает работать.
  */
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import { ServerError, supabaseConfigured } from './api'
+import { ServerError, supabaseConfigured, supabaseUrl } from './api'
 
 let client: SupabaseClient | null = null
 function sb(): SupabaseClient {
   if (!supabaseConfigured()) throw new ServerError('Нет связи с сервером — действие доступно только онлайн', false, 'not_configured')
-  if (!client) client = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, { auth: { persistSession: false, autoRefreshToken: false } })
+  if (!client) client = createClient(supabaseUrl()!, process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, { auth: { persistSession: false, autoRefreshToken: false } })
   return client
 }
 async function rpc<T>(fn: string, args: Record<string, unknown>): Promise<T> {
