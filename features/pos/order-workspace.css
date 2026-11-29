@@ -20,8 +20,8 @@
   border-radius: var(--r-sm); background: var(--surface); color: var(--text); box-shadow: var(--ring);
   font-size: 14px; font-weight: 650; line-height: 1.25; overflow-wrap: anywhere;
 }
-.pos .order-category svg { color: var(--primary-ink); }
-.pos .order-category[aria-selected='true'] { background: var(--nav); color: var(--nav-text); box-shadow: var(--ring); }
+.pos .order-category svg { color: var(--muted); }
+.pos .order-category[aria-selected='true'] { background: var(--selection); color: var(--selection-text); box-shadow: inset 0 0 0 1px var(--brand); }
 .pos .order-category[aria-selected='true'] svg { color: inherit; }
 @media (hover: hover) {
   .pos .order-category:not([aria-selected='true']):hover { box-shadow: 0 0 0 1px var(--border-strong); }
@@ -49,7 +49,7 @@
 .pos .order-product-hit { display: inline-flex; color: var(--primary-ink); }
 .pos .order-product-action {
   position: absolute; bottom: 8px; right: 7px; display: grid; place-items: center; width: 28px; height: 28px;
-  border-radius: 8px; background: var(--surface-2); color: var(--primary-ink);
+  border-radius: 8px; background: var(--surface-2); color: var(--text);
 }
 
 .pos .order-workspace .ticket { width: 100%; min-height: 0; }
@@ -98,7 +98,7 @@
 
 .pos .payment-fields { min-width: 0; display: grid; gap: 12px; }
 .pos .payment-due {
-  display: grid; gap: 4px; padding: 14px 16px; border-radius: var(--r); background: var(--nav); color: var(--nav-text);
+  display: grid; gap: 4px; padding: 14px 16px; border-radius: var(--r); background: var(--surface-2); color: var(--text);
   font-weight: 550;
 }
 .pos .payment-due > div:first-child { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
