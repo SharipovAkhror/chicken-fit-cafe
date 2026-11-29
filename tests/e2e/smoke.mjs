@@ -298,6 +298,11 @@ async function run() {
       check('перенос счёта со стола 1 на 3 (order.upsert tableId=3)', (st.payloads || []).some((x) => x.kind === 'order.upsert' && x.payload.tableId === '3'))
       // кухня до оплаты: видит отправленный заказ (оплаченный «зависший» №013 — нет), начинает готовить
       await page.nav('Кухня')
+      const queue = page.getByRole('group', { name: 'Заказы по статусу' })
+      await queue.getByRole('button', { name: /К выдаче/ }).click()
+      check('фильтр кухни показывает выбранный этап', await queue.getByRole('button', { name: /К выдаче/, pressed: true }).count() === 1
+        && await page.getByRole('button', { name: 'Начать готовить' }).count() === 0)
+      await queue.getByRole('button', { name: /Все/ }).click()
       await page.waitForTimeout(400)
       await page.screenshot({ path: `${OUT}/${vp.tag}-06-kitchen.png` })
       check('заказ виден на кухне, оплаченный №013 — нет', await page.getByRole('button', { name: 'Начать' }).count() === 1)
