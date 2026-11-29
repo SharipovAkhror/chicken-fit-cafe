@@ -90,6 +90,7 @@
 .pos .order-workspace[data-compact] .order-product .pcard-img { display: none; }
 .pos .order-workspace[data-compact] .ticket { border-radius: var(--r); }
 .pos .order-workspace[data-compact] .ticket-actions .btn-lg { min-height: 50px; }
+.pos:has(.order-workspace .scrim[aria-modal='true']) .toasts { z-index: 40; }
 @media (max-width: 480px) {
   .pos .order-workspace .order-back, .pos .order-workspace .order-quick { padding-inline: 10px; }
   .pos .order-workspace .order-quick { width: 44px; }
