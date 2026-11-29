@@ -97,6 +97,7 @@ export function WeightAdd({ name, pricePerKg, opts, presets, onClose, onAdd }: {
   const [variant, setVariant] = useState<string | null>(opts.variants?.[0] ?? null)
   const [extras, setExtras] = useState<string[]>([])
   const [weightEntry, setWeightEntry] = useState<WeightEntry>('manual')
+  const [padReset, setPadReset] = useState(0)
   const rawGrams = active === 'grams' ? Number(v.grams || 0) : Math.round((Number(v.sum || 0) * 1000) / pricePerKg)
   const tooMuch = rawGrams > MAX_GRAMS
   const grams = tooMuch ? 0 : rawGrams
@@ -112,13 +113,14 @@ export function WeightAdd({ name, pricePerKg, opts, presets, onClose, onAdd }: {
       <Variants opts={opts} variant={variant} setVariant={setVariant} extras={extras} setExtras={setExtras} />
       <div className="grid grid-cols-3 gap-2 mb-3" aria-label={presets.length ? 'Частые веса' : 'Быстрый вес'} role="group">
         {quick.map((g) => (
-          <button key={g} type="button" className="btn" aria-pressed={weightEntry === 'preset' && grams === g}
-            onClick={() => { setWeightEntry('preset'); setActive('grams'); setV({ grams: String(g), sum: '' }) }}>
+          <button key={g} type="button" className={`btn${weightEntry === 'preset' && grams === g ? ' btn-primary' : ''}`}
+            aria-pressed={weightEntry === 'preset' && grams === g}
+            onClick={() => { setWeightEntry('preset'); setActive('grams'); setV({ grams: String(g), sum: '' }); setPadReset((n) => n + 1) }}>
             {g % 1000 === 0 ? `${g / 1000} кг` : `${formatUZS(g)} г`}
           </button>
         ))}
       </div>
-      <FieldPad fields={fields} active={active} onEnter={add}
+      <FieldPad key={padReset} fields={fields} active={active} onEnter={add}
         onActive={(k) => { setActive(k as 'grams' | 'sum'); setV({ grams: grams ? String(grams) : '', sum: price ? String(price) : '' }) }}
         onInput={(k, val) => { setWeightEntry(k === 'sum' ? 'amount' : 'manual'); setV((o) => ({ ...o, [k]: val })) }} />
       <p className="muted text-sm mt-2">{formatUZS(pricePerKg)} сум за 1 кг</p>

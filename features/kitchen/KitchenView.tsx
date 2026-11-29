@@ -43,8 +43,9 @@ export function KitchenView() {
     updating.current.add(ticket.id)
     setPending((ids) => [...ids, ticket.id])
     try {
-      await setStatus(db, ticket, stage.next, kitchenStaffId)
-      if (filter !== 'all' || stage.id === 'ready') toast(`Заказ №${ticket.number} ${stage.done}`)
+      const saved = await setStatus(db, ticket, stage.next, kitchenStaffId)
+      if (!saved) toast('Заказ уже изменился. Проверьте текущий этап.', 'info')
+      else if (filter !== 'all' || stage.id === 'ready') toast(`Заказ №${ticket.number} ${stage.done}`)
     } catch {
       toast('Статус не сохранился. Нажмите кнопку ещё раз.', 'warn')
     } finally {

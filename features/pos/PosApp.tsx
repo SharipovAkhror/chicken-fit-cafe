@@ -15,7 +15,7 @@ import { ReportsView } from './ReportsView'
 import { DebtsView } from './DebtsView'
 import { HistoryView } from './HistoryView'
 import { MenuAdminView } from './MenuAdminView'
-import { SyncBadge } from './common'
+import { OrderConflictNotice, SyncBadge } from './common'
 import { PosClock } from './PosClock'
 import { PrintArea } from './print'
 import { UpdateBanner } from './UpdateBanner'
@@ -159,6 +159,7 @@ function PosApp() {
           </div>
         </header>
         <main className="shell-content" style={{ minWidth: 0 }}>
+          <OrderConflictNotice />
           {!current && (
             <div className="notices empty:hidden">
               <RescueBanner r={rescue} />

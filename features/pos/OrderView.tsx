@@ -102,6 +102,16 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   // и другие телефоны не видели занятый стол/новые позиции). Явные действия (кухня, оплата) сохраняют сразу.
   const orderId = order.id
   useEffect(() => () => flushDraftPush(db, orderId), [db, orderId])
+  const mergeSeen = useRef(false)
+  useEffect(() => {
+    if (pendingMerge) { mergeSeen.current = true; return }
+    if (!mergeSeen.current) return
+    mergeSeen.current = false
+    void db.orders.get(orderId).then((saved) => {
+      if (saved) setOrder(saved)
+      else onBack()
+    })
+  }, [db, orderId, pendingMerge, onBack])
   const flash = (m: string) => toast(m, 'info')
   const add = (it: Parameters<typeof addItem>[1]) => {
     update(withTotals(order, addItem(order.items, it)))
@@ -197,6 +207,12 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   const due = amountDue(order)
   const prepaid = prepaidOf(order)
   const canReopen = isClosed(order) && !!order.number && session?.staff.role !== 'kitchen'
+  if (pendingMerge) return (
+    <div className="page grid gap-3">
+      <p className="banner banner-warn" role="status">Объединение счетов синхронизируется. Заказ обновится после ответа сервера.</p>
+      <button className="btn justify-self-start" onClick={() => onBack()}>К столам</button>
+    </div>
+  )
   const ticket = (
     <aside className="ticket panel flex flex-col relative" data-compact={compact || undefined} data-wide={wide || undefined}>
       <div className="ticket-head p-3 flex items-center justify-between gap-2">
@@ -294,14 +310,13 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
         </div>
         {prepaid > 0 && !locked && <div className="flex justify-between text-sm"><span className="muted">Ранее оплачено</span><span>{formatUZS(prepaid)} · {due >= 0 ? `к доплате ${formatUZS(due)}` : `вернуть ${formatUZS(-due)}`}</span></div>}
         {order.number && <OrderAuthorship order={order} />}
-        {pendingMerge && <div className="banner banner-warn" role="status">Объединение синхронизируется. Дождитесь подтверждения перед оплатой.</div>}
         {!locked ? (
           <>
             <div className="grid grid-cols-2 gap-2">
               <button className="btn btn-lg" disabled={!order.items.length} onClick={toKitchen}><ChefHat size={20} />Кухня</button>
               <button className="btn btn-lg" disabled={!order.items.length} onClick={precheck}><Printer size={20} />Пречек</button>
             </div>
-            <button className="btn btn-xl btn-primary" disabled={!order.items.length || pendingMerge} onClick={() => setPaying(true)}>
+            <button className="btn btn-xl btn-primary" disabled={!order.items.length} onClick={() => setPaying(true)}>
               <span>Оплатить</span>{order.items.length > 0 && <span className="btn-xl-sum">{formatUZS(prepaid ? Math.max(0, due) : order.total)} сум</span>}
             </button>
           </>
@@ -372,7 +387,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
       )}
       {(!compact || sheet) && ticket}
 
-      {paying && !pendingMerge && (
+      {paying && (
         <PaymentDialog order={order} prepaid={prepaid} onClose={() => setPaying(false)} onPaid={onPaid}
           onDiscount={(p) => update(withTotals(order, order.items, p))} />
       )}

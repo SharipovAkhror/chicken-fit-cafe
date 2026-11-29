@@ -11,18 +11,29 @@ export function Money({ v, className }: { v: number; className?: string }) {
   return <span className={className}>{formatUZS(v)}<span className="muted" style={{ fontSize: '.8em' }}>&nbsp;сум</span></span>
 }
 
+export function OrderConflictNotice() {
+  const { orderConflict } = useSyncState()
+  if (!orderConflict) return null
+  return (
+    <div className="notices">
+      <div className="banner banner-danger flex flex-wrap items-center justify-between gap-2" role="alert">
+        <span>{orderConflict}</span>
+        <button className="btn" onClick={getEngine().dismissOrderConflict}>Понятно</button>
+      </div>
+    </div>
+  )
+}
+
 /** Состояние синхронизации. compact — только значок (телефон), текст остаётся в aria-label/title. */
 export function SyncBadge({ compact = false }: { compact?: boolean }) {
   const s = useSyncState()
   const className = compact ? 'chip sync-icon' : 'chip'
   if (s.orderConflict) {
-    const label = `${s.orderConflict} Нажмите, чтобы закрыть сообщение.`
     return (
-      <button className={className} style={{ color: 'var(--danger)' }} onClick={getEngine().dismissOrderConflict}
-        aria-label={label} title={label}>
+      <span className={className} style={{ color: 'var(--danger)' }} aria-label="Заказ требует сверки" title="Заказ требует сверки">
         <TriangleAlert size={16} aria-hidden />
-        {!compact && <span>{s.orderConflict}</span>}
-      </button>
+        {!compact && <span>Нужна сверка</span>}
+      </span>
     )
   }
   if (s.configured && s.blocked > 0) {

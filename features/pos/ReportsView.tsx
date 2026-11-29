@@ -159,13 +159,14 @@ function ServicePatterns({ data }: { data: Operations }) {
   return (
     <>
       <section className={`panel ${styles.breakdown}`}>
-        <h2 className="font-bold">Работа с заказами</h2>
+        <h2 className="font-bold">Оплаченные позиции</h2>
+        <p className="muted">По дате оплаты. Изменения каталога ниже учитываются по дате события.</p>
         <dl className={styles.counts}>
-          <div><dt>Цены изменены</dt><dd>{data.changed_prices} из {data.price_checks} строк</dd></div>
+          <div><dt>Итоговая цена отличается</dt><dd>{data.changed_prices} из {data.price_checks} строк</dd></div>
           <div><dt>Вес меняли после добавления</dt><dd>{weight.edited} строк</dd></div>
         </dl>
         {data.price_checks < data.recorded_lines && <p className="muted">В части строк исходная цена не записана.</p>}
-        <h3 className="font-bold">Как задавали вес</h3>
+        <h3 className="font-bold">Как задали вес при добавлении</h3>
         <dl className={styles.counts}>
           <div><dt>Быстрый выбор</dt><dd>{weight.preset}</dd></div>
           <div><dt>Ввод граммов</dt><dd>{weight.manual}</dd></div>
@@ -174,7 +175,7 @@ function ServicePatterns({ data }: { data: Operations }) {
         </dl>
       </section>
       {data.popular_weights.length > 0 && <section className="panel p-4 overflow-auto">
-        <h2 className="font-bold mb-2">Какие веса покупали</h2>
+        <h2 className="font-bold mb-2">Итоговые проданные веса</h2>
         <table className="data">
           <thead><tr><th>Блюдо</th><th className="num">Вес, г</th><th className="num">Заказов</th><th className="num">Позиций</th></tr></thead>
           <tbody>{data.popular_weights.map((item) => (
@@ -189,7 +190,7 @@ function ServicePatterns({ data }: { data: Operations }) {
         <h2 className="font-bold">Изменения каталога</h2>
         <dl className={styles.counts}>
           <div><dt>Добавлено</dt><dd>{catalog.created}</dd></div>
-          <div><dt>В архиве</dt><dd>{catalog.archived}</dd></div>
+          <div><dt>Отправлено в архив</dt><dd>{catalog.archived}</dd></div>
           <div><dt>Возвращено</dt><dd>{catalog.restored}</dd></div>
           <div><dt>Другие правки</dt><dd>{catalog.edited}</dd></div>
         </dl>
