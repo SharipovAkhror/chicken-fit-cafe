@@ -27,8 +27,12 @@ export function ShiftConflictNotices() {
       {notices.map(({ id, alias }) => (
         <div key={id} className="banner banner-warn flex flex-wrap items-center justify-between gap-2" role="alert">
           <div>
-            {alias.opening && !alias.opening.dismissed && <p>На сервере уже была открыта смена. Размен с этой кассы сохранён отдельно.</p>}
-            {alias.closing && !alias.closing.dismissed && <p>Закрытие с этой кассы не изменило смену на сервере. Пересчёт сохранён отдельно.</p>}
+            {alias.opening && !alias.opening.dismissed && <p>На сервере уже была открыта смена. Размен с этой кассы сохранён отдельно.
+              {alias.opening.cash != null && <> Размен · {money(alias.opening.cash)}.</>}
+            </p>}
+            {alias.closing && !alias.closing.dismissed && <p>Закрытие с этой кассы не изменило смену на сервере. Пересчёт сохранён отдельно.
+              {alias.closing.cash != null && <> Пересчитано · {money(alias.closing.cash)}.</>}
+            </p>}
             {!alias.closing && alias.unconfirmedClose && !alias.unconfirmedClose.dismissed &&
               <p>Пересчёт {money(alias.unconfirmedClose.countedCash)} сохранён на этой кассе. Проверьте итог смены.</p>}
           </div>

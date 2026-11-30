@@ -127,6 +127,8 @@ try {
   await second.page.getByText(/Размен с этой кассы сохранён отдельно/).waitFor()
   await second.page.getByText(/Пересчёт сохранён отдельно/).waitFor()
   await second.page.reload()
+  await second.page.getByText(/Размен · 70\s000 сум/).waitFor()
+  await second.page.getByText(/Пересчитано · 137\s000 сум/).waitFor()
   await second.page.getByText(/Пересчёт сохранён отдельно/).waitFor()
   await sync(second.page)
   await nav(second.page, 'Смена')

@@ -92,7 +92,9 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
             typeof canonical !== 'string' || !canonical || canonical === id) {
           throw new ServerError('Invalid shift conflict acknowledgement', true)
         }
-        await acknowledgeShiftAlias(db, row, canonical, phase)
+        const cash = phase === 'opening' && 'initial_cash' in rejection ? rejection.initial_cash
+          : 'counted_cash' in rejection ? rejection.counted_cash : undefined
+        await acknowledgeShiftAlias(db, row, canonical, phase, typeof cash === 'number' && Number.isSafeInteger(cash) && cash >= 0 ? cash : undefined)
       } else if (row.kind === 'order.upsert' && rejection?.ignored === 'payment_shift_closed' &&
           'status' in rejection && rejection.status === null) {
         // The server has no order to return in the next pull. Keep the cart as a recoverable draft.

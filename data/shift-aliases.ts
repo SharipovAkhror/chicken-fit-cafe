@@ -2,10 +2,11 @@ import type { ShiftAliasRow } from './api'
 import { kvGet, kvSet, PULL_CURSOR_KEY, type LocalDb, type OutboxRow } from './local-db'
 
 const prefix = 'shiftAlias:'
+type DrawerNotice = { dismissed: boolean; cash?: number }
 export type ShiftAlias = {
   canonicalId: string
-  opening?: { dismissed: boolean }
-  closing?: { dismissed: boolean }
+  opening?: DrawerNotice
+  closing?: DrawerNotice
   unconfirmedClose?: { countedCash: number; closedAt?: string | null; notes?: string | null; dismissed: boolean }
 }
 type Phase = 'opening' | 'closing'
@@ -23,13 +24,15 @@ async function rebindShift(db: LocalDb, id: string, canonicalId: string) {
   await db.shifts.delete(id)
 }
 
-export async function acknowledgeShiftAlias(db: LocalDb, row: OutboxRow, canonicalId: string, phase: Phase) {
+export async function acknowledgeShiftAlias(db: LocalDb, row: OutboxRow, canonicalId: string, phase: Phase, cash?: number) {
   await db.transaction('rw', db.shifts, db.orders, db.outbox, db.kv, async () => {
     const pending = await db.outbox.get(row.seq!)
     if (pending?.mutationId !== row.mutationId) return
     const alias = await getShiftAlias(db, row.entityId)
     if (alias && alias.canonicalId !== canonicalId) throw new Error('Shift alias changed')
-    await kvSet(db, prefix + row.entityId, { ...alias, canonicalId, [phase]: alias?.[phase] ?? { dismissed: false } })
+    const previous = alias?.[phase]
+    const notice = cash == null || cash === previous?.cash ? previous ?? { dismissed: false } : { dismissed: false, cash }
+    await kvSet(db, prefix + row.entityId, { ...alias, canonicalId, [phase]: notice })
     await rebindShift(db, row.entityId, canonicalId)
     // Keep the full pull pending if the next request fails or this tab closes.
     await db.kv.delete(PULL_CURSOR_KEY)
@@ -81,8 +84,8 @@ export async function dismissShiftAliasNotice(db: LocalDb, id: string, seen: Shi
     if (!current) return
     await kvSet(db, prefix + id, {
       ...current,
-      opening: seen.opening ? { dismissed: true } : current.opening,
-      closing: seen.closing ? { dismissed: true } : current.closing,
+      opening: seen.opening ? { ...current.opening, dismissed: true } : current.opening,
+      closing: seen.closing ? { ...current.closing, dismissed: true } : current.closing,
       ...(seen.unconfirmedClose && current.unconfirmedClose ? { unconfirmedClose: { ...current.unconfirmedClose, dismissed: true } } : {}),
     })
   })
