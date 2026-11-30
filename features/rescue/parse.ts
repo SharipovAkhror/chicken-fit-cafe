@@ -63,6 +63,19 @@ const int = (v: Json): number | null => { const n = num(v); return n === null ? 
 const str = (v: Json): string | null => (typeof v === 'string' && v.length > 0 ? v : null)
 const loc = (v: Json, lang: 'ru' | 'uz' | 'en'): string | null => (typeof v === 'string' ? (lang === 'ru' ? v : null) : v && typeof v === 'object' ? str(v[lang]) : null)
 
+function legacyPaymentDate(value: Json): { at: string; receiptTime: boolean } | null {
+  const raw = str(value)?.trim()
+  if (!raw) return null
+  const receipt = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2}:\d{2})$/.exec(raw)
+  if (!receipt) return Number.isFinite(Date.parse(raw)) ? { at: raw, receiptTime: false } : null
+  const [, day, month, year, time] = receipt
+  const wallTime = `${year}-${month}-${day}T${time}`
+  const calendar = new Date(wallTime + 'Z')
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 19) !== wallTime) return null
+  // The v1 receipt stores the till's wall time without an offset. This cafe uses Samarkand time.
+  return { at: wallTime + '+05:00', receiptTime: true }
+}
+
 export async function legacyShiftUuid(legacyId: string): Promise<string> {
   return isUuid(legacyId) ? legacyId : uuidv5(`cf:shift:${legacyId}`)
 }
@@ -172,8 +185,9 @@ export async function parseLegacy(
     else if (o.isPaid === false) paymentStatus = 'unpaid'
     else if (legacyStatus === 'cancelled') paymentStatus = 'unpaid'
     else { paymentStatus = 'paid'; flag(dq, 'payment_inferred') }
-    const paymentDate = str(o.paidAt) ?? str(o.completedAt)
+    const paymentDate = legacyPaymentDate(o.paidAt) ?? legacyPaymentDate(o.completedAt)
     if (paymentStatus === 'paid' && !paymentDate) flag(dq, 'payment_date_inferred')
+    if (paymentStatus === 'paid' && paymentDate?.receiptTime) flag(dq, 'payment_timezone_inferred')
     // неоплаченный старый заказ (>12ч) — висящий стол из старой версии
     if (paymentStatus === 'unpaid' && status !== 'cancelled' && ageH > 12) flag(dq, 'unpaid_stale')
 
@@ -199,7 +213,7 @@ export async function parseLegacy(
       status,
       paymentStatus,
       paymentMethod: o.paymentMethod === 'cash' || o.paymentMethod === 'click_payme' ? o.paymentMethod : paymentStatus === 'paid' ? 'cash' : null,
-      paidAt: paymentStatus === 'paid' ? (paymentDate ?? createdAt) : null,
+      paidAt: paymentStatus === 'paid' ? (paymentDate?.at ?? createdAt) : null,
       cashReceived: int(o.cashReceived),
       changeAmount: int(o.changeAmount),
       shiftId: shift?.id ?? null,

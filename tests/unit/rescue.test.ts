@@ -137,6 +137,20 @@ describe('parseLegacy', () => {
     expect(p.orders[0]).toMatchObject({ status: 'served', paymentStatus: 'paid', paidAt: '2026-09-20T10:00:00Z' })
     expect(p.orders[0].dataQuality).toEqual(expect.arrayContaining(['kitchen_status_stale', 'payment_inferred', 'payment_date_inferred', 'shift_inferred', 'cashier_unknown']))
   })
+  it('восстанавливает время оплаты со старого чека по Самарканду и помечает вывод часового пояса', async () => {
+    const order = { id: 'old-paid', createdAt: '2026-09-20T18:50:00Z', status: 'cooking', isPaid: true, total: 1000, items: [] }
+    const keys = { chickenfit_pos_orders_v1: JSON.stringify([
+      { ...order, paidAt: '21.09.2026 00:01:02' },
+      { ...order, id: 'bad-date', paidAt: '31.09.2026 00:01:02' },
+    ]) }
+    const { orders } = await parseLegacy(keys, { now: NOW })
+    const paid = orders.find((entry) => entry.legacyId === order.id)
+    expect(paid).toMatchObject({ status: 'served', paidAt: '2026-09-21T00:01:02+05:00' })
+    expect(paid?.dataQuality).toContain('payment_timezone_inferred')
+    const invalid = orders.find((entry) => entry.legacyId === 'bad-date')
+    expect(invalid?.paidAt).toBe(order.createdAt)
+    expect(invalid?.dataQuality).toContain('payment_date_inferred')
+  })
 })
 
 describe('rescue flow (IndexedDB + outbox)', () => {
