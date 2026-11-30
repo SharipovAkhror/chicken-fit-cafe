@@ -96,6 +96,7 @@ export function ReportsView() {
   const ranked = data?.by_item.filter((i) => rank === 'revenue' || byRank.value(i) > 0)
     .toSorted((a, b) => byRank.value(b) - byRank.value(a) || a.name.localeCompare(b.name, 'ru')) ?? []
   const peakDay = Math.max(1, ...(data?.by_day.map((day) => day.revenue) ?? []))
+  const hasOtherPayment = data?.by_day.some((day) => (day.other_payment ?? 0) !== 0)
   const reportAt = data?.as_of && Number.isFinite(Date.parse(data.as_of)) ? Date.parse(data.as_of) : current?.at
   const nowDay = today()
   const presets = [
@@ -154,8 +155,6 @@ export function ReportsView() {
           </div>
         </div>
         <ReportQuality data={data} from={from} />
-        <div className={styles.detailGrid}><PaymentBreakdown data={data} /><ChannelBreakdown data={data} /></div>
-        <RevenueBreakdown data={data} />
         {data.by_day.length === 0 ? <p className="muted">За выбранный период нет оплаченных заказов.</p> : (
           <section className={`panel ${styles.trend}`}>
             <div className={styles.controlTop}>
@@ -170,15 +169,21 @@ export function ReportsView() {
                 </div>)}
               </div>
             )}
-            <div className={styles.tableScroll}>
-            <table className="data"><thead><tr><th>Дата</th><th className="num">Чеки</th><th className="num">Выручка</th><th className="num">Наличные</th><th className="num">Click / Payme</th></tr></thead>
-              <tbody>{data.by_day.map((d) => <tr key={d.day}><td>{d.day}</td><td className="num">{d.orders}</td>
-                <td className="num font-bold">{formatUZS(d.revenue)}</td>
-                <td className="num">{d.cash == null ? '—' : formatUZS(d.cash)}</td><td className="num">{d.click == null ? '—' : formatUZS(d.click)}</td></tr>)}</tbody>
-            </table>
-            </div>
+            <details className={styles.dailyRows} open={data.by_day.length === 1 || undefined}>
+              <summary>Суммы по дням</summary>
+              <div className={styles.tableScroll}>
+                <table className="data"><thead><tr><th>Дата</th><th className="num">Чеки</th><th className="num">Выручка</th><th className="num">Наличные</th><th className="num">Click / Payme</th>{hasOtherPayment && <th className="num">Другой или неизвестный</th>}</tr></thead>
+                  <tbody>{data.by_day.map((d) => <tr key={d.day}><td><time dateTime={d.day} title={d.day}>{fmtDay(d.day)}</time></td><td className="num">{d.orders}</td>
+                    <td className="num font-bold">{formatUZS(d.revenue)}</td>
+                    <td className="num">{d.cash == null ? '—' : formatUZS(d.cash)}</td><td className="num">{d.click == null ? '—' : formatUZS(d.click)}</td>
+                    {hasOtherPayment && <td className="num">{d.other_payment == null ? '—' : formatUZS(d.other_payment)}</td>}</tr>)}</tbody>
+                </table>
+              </div>
+            </details>
           </section>
         )}
+        <div className={styles.detailGrid}><PaymentBreakdown data={data} /><ChannelBreakdown data={data} /></div>
+        <RevenueBreakdown data={data} />
         {(data.by_item.length > 0 || data.by_cashier.length > 0) && <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))' }}>
           {data.by_item.length > 0 && <section className="panel p-4 overflow-auto">
             <h2 className="font-bold mb-2">{byRank.title}</h2>

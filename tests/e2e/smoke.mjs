@@ -470,7 +470,7 @@ async function run() {
     await page.waitForTimeout(800)
     await page.screenshot({ path: `${OUT}/${vp.tag}-07-xreport.png` })
     await page.nav('Отчёты')
-    await page.getByText('По дням').waitFor()
+    await page.getByRole('heading', { name: 'Выручка по дням' }).waitFor()
     await page.screenshot({ path: `${OUT}/${vp.tag}-08-reports.png`, fullPage: vp.tag === 'phone-390' })
     await page.nav('Заказы')
     await page.waitForTimeout(400)

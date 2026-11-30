@@ -26,7 +26,7 @@
 .overview, .detailGrid { display: grid; grid-template-columns: 1.22fr 1fr; gap: clamp(10px, 1.5vw, 18px); min-width: 0; }
 .overview > *, .detailGrid > * { min-width: 0; }
 .overviewMetrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(8px, 1vw, 12px); }
-.revenueHero {
+.report .overview .revenueHero {
   display: flex; flex-direction: column; justify-content: center; gap: 3px;
   min-height: 190px; padding: clamp(16px, 3vw, 36px);
   color: var(--entry-text);
@@ -66,6 +66,9 @@
 .quality ul { margin: 0; list-style: disc; padding-inline-start: 22px; }
 .quality li + li { margin-top: 4px; }
 .tableScroll { overflow-x: auto; }
+.dailyRows summary { min-height: 44px; align-content: center; cursor: pointer; font-weight: 700; }
+.dailyRows[open] summary { margin-bottom: 6px; }
+.tableScroll table td { white-space: nowrap; }
 .trendBars {
   display: flex; justify-content: space-between; gap: clamp(3px, 1vw, 12px); margin: 0 0 24px;
   min-width: 0; min-height: 100px; height: clamp(110px, 18vw, 180px);
@@ -95,4 +98,5 @@
   .range input { width: 100%; min-width: 0; }
   .range button { width: 100%; }
   .trendPoint:not(:first-child, :last-child) small { display: none; }
+  .tableScroll table th, .tableScroll table td { padding-inline: 5px; font-size: 13px; }
 }

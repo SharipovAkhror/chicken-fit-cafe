@@ -106,7 +106,6 @@ export function KpiStrip({ orders, tableIds, shift, now, kpi }: { orders: Order[
   const wd = new Date(`${addDays(day, -7)}T12:00:00Z`).getUTCDay()
   const [from, to] = hourRange(t, nowHour)
   const spark = t.byHour.slice(from, to + 1)
-  const cashPct = t.revenue ? Math.round((t.cash / t.revenue) * 100) : 0
   return (
     <section className="kpis" aria-label="Показатели за сегодня">
       <article className="kpi kpi-hero">
@@ -136,14 +135,16 @@ export function KpiStrip({ orders, tableIds, shift, now, kpi }: { orders: Order[
         </div>
       </article>
       <article className="kpi">
-        <header className="kpi-head"><span className="kpi-ico" data-tone="success"><Banknote size={18} aria-hidden /></span>Наличные / Click</header>
-        <div className="split" role="img" aria-label={`Наличные ${cashPct}%, Click/Payme ${t.revenue ? 100 - cashPct : 0}%`}>
-          <i style={{ width: `${t.revenue ? cashPct : 50}%` }} data-empty={!t.revenue || undefined} /><b style={{ width: `${t.revenue ? 100 - cashPct : 50}%` }} data-empty={!t.revenue || undefined} />
+        <header className="kpi-head"><span className="kpi-ico" data-tone="success"><Banknote size={18} aria-hidden /></span>Способы оплаты</header>
+        <div className="split" aria-hidden="true">
+          <i style={{ width: `${t.revenue ? 100 * t.cash / t.revenue : 50}%` }} data-empty={!t.revenue || undefined} />
+          <b style={{ width: `${t.revenue ? 100 * t.card / t.revenue : 50}%` }} data-empty={!t.revenue || undefined} />
         </div>
         <div className="split-legend">
-          <span><Banknote size={14} aria-hidden />{shortSum(t.cash)}</span>
-          <span><CreditCard size={14} aria-hidden />{shortSum(t.card)}</span>
+          <span title="Наличные"><Banknote size={14} aria-hidden /><span className="sr-only">Наличные </span>{shortSum(t.cash)}</span>
+          <span title="Click / Payme"><CreditCard size={14} aria-hidden /><span className="sr-only">Click / Payme </span>{shortSum(t.card)}</span>
         </div>
+        {t.unspecified > 0 && <div className="kpi-note">Способ не записан · {shortSum(t.unspecified)}</div>}
       </article>
       <article className="kpi">
         <header className="kpi-head"><span className="kpi-ico" data-tone="warning"><Wallet size={18} aria-hidden /></span>{shift ? `Смена${shift.number ? ` №${shift.number}` : ''}` : 'Смена'}</header>
