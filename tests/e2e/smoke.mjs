@@ -381,7 +381,7 @@ async function run() {
       await page.getByRole('button', { name: 'Оплачено', exact: true }).click()
       await page.getByRole('status').filter({ hasText: /оплачен и закрыт/ }).waitFor()
       await page.waitForTimeout(800)
-      check('«С собой» оплачен сразу → закрыт, не висит в «С собой и доставка»', await page.getByText('Нет заказов с собой или с доставкой').count() === 1)
+      check('«С собой» оплачен сразу → закрыт, не висит в «С собой и доставка»', await page.getByRole('region', { name: 'С собой и доставка' }).count() === 0)
       check('чек выключен, бегунок не выбран → ничего не печатается', (await page.evaluate(() => window.__printed || 0)) - printedBefore === 0)
 
       await page.getByRole('button', { name: 'Стол 1, свободен', exact: true }).click()
@@ -471,6 +471,11 @@ async function run() {
     await page.screenshot({ path: `${OUT}/${vp.tag}-07-xreport.png` })
     await page.nav('Отчёты')
     await page.getByRole('heading', { name: 'Выручка по дням' }).waitFor()
+    const reportColors = await page.getByText('сум по оплаченным заказам', { exact: true }).evaluate((el) => {
+      const card = el.closest('.panel')
+      return { text: getComputedStyle(el).color, background: card && getComputedStyle(card).backgroundColor }
+    })
+    check(`${vp.tag} итог выручки виден на контрастной карточке`, Boolean(reportColors.background && reportColors.background !== reportColors.text))
     await page.screenshot({ path: `${OUT}/${vp.tag}-08-reports.png`, fullPage: vp.tag === 'phone-390' })
     await page.nav('Заказы')
     await page.waitForTimeout(400)
