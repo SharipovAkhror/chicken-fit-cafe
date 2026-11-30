@@ -160,7 +160,7 @@ export function localShiftSummary(shift: Shift, orders: Order[]): ShiftSummary {
   const scoped = orders.filter((o) => (o.source === 'dev_test') === (shift.source === 'dev_test'))
   const inShift = scoped.filter((o) => {
     if (o.shiftId) return o.shiftId === shift.id
-    const tender = o.source === 'pos' && o.paymentStatus === 'paid' ? o.paidAt : null
+    const tender = shift.source === 'pos' && o.source === 'pos' && o.paymentStatus === 'paid' ? o.paidAt : null
     const timestamp = Date.parse(tender ?? o.createdAt)
     return timestamp >= start && timestamp < end
   })

@@ -58,10 +58,13 @@ begin
     raise exception 'Open drawer should show both payments and no counted cash: %', report;
   end if;
 
-  result := public.pos_reopen_order(till_b, latest_receipt, 'Add an item');
-  if result->'order'->>'payment_status' is distinct from 'unpaid' or result->'order'->>'paid_at' is not null then
-    raise exception 'The fixture did not reopen the receipt: %', result;
-  end if;
+  -- Model the receipt reopened in its original window, before this historical close was queued.
+  insert into public.order_events(order_id, type, payload, staff_id)
+  select o.id, 'reopened', jsonb_build_object('amount', o.total_amount, 'method', o.payment_method, 'paid_at', o.paid_at),
+    (public._session_staff(till_b)).id from public.orders o where o.id = latest_receipt;
+  update public.orders set payment_status = 'unpaid', status = 'open', reopened_at = final_close_at,
+    reopen_paid_amount = total_amount, reopen_paid_method = payment_method, payment_method = null, paid_at = null
+    where id = latest_receipt;
   result := public.pos_apply_mutation(till_a, gen_random_uuid(), 'shift.upsert', close_request);
   if result->'result' is distinct from conflict then
     raise exception 'Reopening should preserve the cutoff evidence for retained cash: %', result;

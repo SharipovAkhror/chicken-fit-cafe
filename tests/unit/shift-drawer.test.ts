@@ -116,8 +116,10 @@ it('uses the tender time in the offline report of a live receipt with no shift I
   const paid: Order = {
     ...receipt, shiftId: null, source: 'pos', status: 'completed', paymentStatus: 'paid', paymentMethod: 'cash',
   }
+  const normal: Shift = { ...shift, source: 'pos' }
   const inside = { ...paid, createdAt: '2026-11-27T11:59:00Z', paidAt: '2026-11-27T12:01:00Z' }
   const outside = { ...paid, createdAt: '2026-11-27T17:59:00Z', paidAt: '2026-11-27T18:00:00Z' }
-  expect(localShiftSummary(shift, [inside, outside]).cash_revenue).toBe(40_000)
-  expect(localShiftSummary(shift, [{ ...inside, source: 'legacy_rescue' }]).cash_revenue).toBe(0)
+  expect(localShiftSummary(normal, [inside, outside]).cash_revenue).toBe(40_000)
+  expect(localShiftSummary(normal, [{ ...inside, source: 'legacy_rescue' }]).cash_revenue).toBe(0)
+  expect(localShiftSummary({ ...shift, source: 'legacy_rescue' }, [inside]).cash_revenue).toBe(0)
 })
