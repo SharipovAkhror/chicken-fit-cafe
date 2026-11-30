@@ -78,3 +78,33 @@ it('uses the open drawer for the first payment of a receipt from a closed shift'
     await db.delete()
   }
 })
+
+it('rejects payment at the scheduled cutoff even before the till receives the closed shift', async () => {
+  const db = new LocalDb(`shift-cutoff-${crypto.randomUUID()}`)
+  const service: Shift = {
+    ...shift, status: 'open', source: 'pos', closedAt: null, openedAt: '2026-11-29T12:00:00Z',
+  }
+  const night: Shift = { ...service, id: 'night-drawer', openedAt: '2026-11-29T18:00:00Z' }
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.setSystemTime(new Date(night.openedAt))
+    const order: Order = {
+      ...newOrder({ type: 'takeaway', cashierName: shift.cashierName, shiftId: service.id, deviceId: 'test' }),
+      createdAt: '2026-11-29T17:59:00Z', total: 40_000,
+    }
+    await db.shifts.add(service)
+    await expect(pay(db, order, 'cash', 40_000)).rejects.toThrow('Дождитесь открытия смены')
+    expect(await db.outbox.count()).toBe(0)
+
+    await db.shifts.add(night)
+    await expect(pay(db, order, 'cash', 40_000)).resolves.toMatchObject({ shiftId: night.id, paymentStatus: 'paid' })
+
+    vi.setSystemTime(new Date('2026-11-30T01:00:00Z'))
+    const overnight = { ...order, id: crypto.randomUUID(), shiftId: night.id }
+    await expect(pay(db, overnight, 'cash', 40_000)).rejects.toThrow('Дождитесь открытия смены')
+    expect(await db.outbox.count()).toBe(1)
+  } finally {
+    vi.useRealTimers()
+    await db.delete()
+  }
+})

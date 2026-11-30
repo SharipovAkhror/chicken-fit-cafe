@@ -1,7 +1,7 @@
 /** Операции кассы: сначала локально (IndexedDB), затем в outbox. Работают без сети. */
 import { uuidv4 } from '@/domain/ids'
 import { computeTotals, mergeCarts, type CartItem } from '@/domain/cart'
-import { isActive, prepaidOf, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
+import { isActive, operationalShiftCutoff, prepaidOf, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
 import type { LocalDb, MenuItemRow } from '@/data/local-db'
 import { readKitchenTickets, writeKitchenTickets } from '@/data/kitchen'
 import { enqueue, hasPendingMerge, mutationEntityIds } from '@/data/outbox'
@@ -69,6 +69,11 @@ export async function sendToKitchen(db: LocalDb, o: Order): Promise<Order> {
   return saveOrder(db, { ...o, status: 'sent', kitchenSentAt: new Date().toISOString() }, resend ? { resend: true } : {})
 }
 
+function coversPayment(shift: Shift, paidAt: number): boolean {
+  return shift.status === 'open' && Date.parse(shift.openedAt) <= paidAt &&
+    (shift.source !== 'pos' || paidAt < operationalShiftCutoff(shift.openedAt))
+}
+
 /** Оплата освобождает стол. По выбору кассира она также отправляет новый заказ на кухонный экран. */
 export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashReceived: number | null, sendKitchen = false): Promise<Order> {
   const next = await db.transaction('rw', db.orders, db.outbox, db.kv, db.shifts, async () => {
@@ -81,10 +86,10 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
     const paidAt = new Date(paymentTime).toISOString()
     const originalShift = current.shiftId ? await db.shifts.get(current.shiftId) : undefined
     let paymentShiftId = current.shiftId
-    if (originalShift?.status === 'closed') {
+    if (originalShift && !coversPayment(originalShift, paymentTime)) {
       if (prepaidOf(current) > 0) throw new Error('Исходная смена закрыта. Подтвердите возврат и оформите новый заказ.')
       const openShifts = await db.shifts.where('status').equals('open').filter((shift) => shift.source !== 'legacy_rescue' &&
-        (shift.source === 'dev_test') === (originalShift.source === 'dev_test') && Date.parse(shift.openedAt) <= paymentTime).toArray()
+        (shift.source === 'dev_test') === (originalShift.source === 'dev_test') && coversPayment(shift, paymentTime)).toArray()
       const nextShift = openShifts.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt) || a.id.localeCompare(b.id))[0]
       if (!nextShift) throw new Error('Кассовая смена закрыта. Дождитесь открытия смены перед оплатой.')
       paymentShiftId = nextShift.id

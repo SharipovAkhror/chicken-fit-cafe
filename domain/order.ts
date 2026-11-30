@@ -137,10 +137,20 @@ export function displayStatus(o: Order): string {
 export const isKitchenVisible = (o: Pick<Order, 'status' | 'paymentStatus' | 'kitchenSentAt'>): boolean =>
   (o.status === 'sent' && (o.paymentStatus === 'unpaid' || !!o.kitchenSentAt)) || o.status === 'cooking' || o.status === 'ready'
 
+const SAMARKAND_OFFSET_MS = 5 * 3600_000
+
 /** Бизнес-дата в Самарканде (UTC+5) — как на сервере (_business_date). */
 export function businessDate(iso: string): string {
-  const d = new Date(new Date(iso).getTime() + 5 * 3600 * 1000)
+  const d = new Date(Date.parse(iso) + SAMARKAND_OFFSET_MS)
   return d.toISOString().slice(0, 10)
+}
+
+/** Смена, открытая с 23:00, работает до 06:00 следующего дня. */
+export function operationalShiftCutoff(openedAt: string): number {
+  const local = new Date(Date.parse(openedAt) + SAMARKAND_OFFSET_MS)
+  const afterHours = local.getUTCHours() >= 23
+  const day = local.getUTCDate() + (afterHours ? 1 : 0)
+  return Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), day, afterHours ? 6 : 23) - SAMARKAND_OFFSET_MS
 }
 
 /** Локальный расчёт итогов смены (резерв, когда сервер недоступен). Та же логика, что _shift_summary. */
