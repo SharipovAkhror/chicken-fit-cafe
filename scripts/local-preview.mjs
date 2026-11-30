@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdir, readFile, readdir, writeFile, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client, Pool } from 'pg'
@@ -13,16 +14,26 @@ const rpcPort = isolated ? 3111 : 3101
 const ui = `http://${host}:${uiPort}`
 const rpcOrigin = `http://${host}:${rpcPort}`
 const database = isolated ? 'cf_preview_isolated' : 'cf_preview'
-const home = join(process.env.LOCALAPPDATA ?? '', 'ChickenFitPreview')
-const password = (await readFile(join(home, 'postgres-password.txt'), 'utf8')).trim()
-const connection = { host, port: 55432, user: 'postgres', password, connectionTimeoutMillis: 2000 }
-const photoDir = join(home, isolated ? 'photos-isolated' : 'photos')
+const home = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'ChickenFitPreview')
+const externalPassword = process.env.CHICKENFIT_PREVIEW_PG_PASSWORD
+const port = Number(process.env.CHICKENFIT_PREVIEW_PG_PORT ?? 55432)
+if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Некорректный порт локального PostgreSQL.')
+if (process.env.CHICKENFIT_PREVIEW_PG_PORT && !externalPassword) throw new Error('Укажите CHICKENFIT_PREVIEW_PG_PASSWORD для выбранного локального PostgreSQL.')
+const password = externalPassword ?? (await readFile(join(home, 'postgres-password.txt'), 'utf8').catch(() => {
+  throw new Error('Локальный PostgreSQL ещё не настроен. См. docs/setup.md.')
+})).trim()
+const connection = { host, port, user: 'postgres', password, connectionTimeoutMillis: 2000 }
+const photoProfile = isolated ? 'photos-isolated' : 'photos'
+const photoDir = join(home, port === 55432 ? photoProfile : `${photoProfile}-${port}`)
 await mkdir(photoDir, { recursive: true })
 
 let setup = new Client({ ...connection, database: 'postgres' })
 try {
   await setup.connect()
-} catch {
+} catch (error) {
+  if (externalPassword || process.platform !== 'win32') {
+    throw new Error(`PostgreSQL недоступен на ${host}:${port}. Проверьте запуск контейнера и пароль по docs/setup.md.`, { cause: error })
+  }
   const ctl = spawnSync(join(home, 'pgsql', 'bin', 'pg_ctl.exe'),
     ['start', '-D', join(home, 'pgdata'), '-l', join(home, 'postgres.log'), '-o', '-h 127.0.0.1 -p 55432', '-w'],
     { windowsHide: true, stdio: 'ignore', timeout: 15_000 })
@@ -192,6 +203,7 @@ const revision = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root,
 const childOptions = { cwd: root, stdio: 'inherit', windowsHide: true, env: {
   ...process.env, CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_TELEMETRY_DISABLED: '1',
   CHICKENFIT_PREVIEW_RPC_PORT: String(rpcPort),
+  CHICKENFIT_PREVIEW_ISOLATED: isolated ? '1' : '0',
   NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION: revision || '',
   NEXT_PUBLIC_SUPABASE_URL: rpcOrigin, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_local_preview',
 } }
@@ -204,7 +216,25 @@ if (built !== 0) {
 }
 const next = spawn(process.execPath, [nextCli, 'start', '--hostname', host, '-p', String(uiPort)], childOptions)
 console.log(`Касса: ${ui}/pos · Кухня: ${ui}/kds`)
-const stop = async () => { next.kill(); server.close(); await pool.end() }
-process.on('SIGINT', () => { void stop() })
-process.on('SIGTERM', () => { void stop() })
-next.once('exit', () => { server.close(); void pool.end() })
+let closing
+function cleanup() {
+  if (closing) return closing
+  server.close()
+  closing = pool.end().catch((error) => {
+    console.error('Ошибка при остановке локального PostgreSQL:', error.message)
+    process.exitCode = 1
+  })
+  return closing
+}
+const stop = () => { next.kill(); void cleanup() }
+process.once('SIGINT', stop)
+process.once('SIGTERM', stop)
+next.once('error', (error) => {
+  console.error('Не удалось запустить локальную кассу:', error.message)
+  process.exitCode = 1
+  void cleanup()
+})
+next.once('exit', (code) => {
+  if (code) process.exitCode = code
+  void cleanup()
+})

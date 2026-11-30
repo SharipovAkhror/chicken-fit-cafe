@@ -9,7 +9,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME })
 const errors = []
 const dish = 'Борщ домашний'
 
-async function login(path, pin) {
+async function login(path, pin, prepare = () => {}) {
   const context = await browser.newContext({
     viewport: { width: 1080, height: 1920 },
     serviceWorkers: 'block',
@@ -18,6 +18,7 @@ async function login(path, pin) {
   await context.routeWebSocket('**/*', (socket) => socket.close())
   await context.addInitScript(() => { window.print = () => {} })
   const page = await context.newPage()
+  await prepare(page)
   page.on('pageerror', (error) => errors.push(error.message))
   await page.goto(base + path)
   const field = page.getByLabel('PIN сотрудника')
@@ -45,11 +46,22 @@ async function sales(page) {
 }
 
 try {
-  const till = await login('/pos', '12345678')
+  const pullGate = Promise.withResolvers()
+  const till = await login('/pos', '12345678', (page) => page.route(rpc + 'pos_pull', async (route) => {
+    await pullGate.promise
+    await route.continue()
+  }))
+  const synced = till.getByTitle('Синхронизировано', { exact: true })
+  try {
+    await till.locator('[role="status"][title="Проверяем связь"], [role="status"][title="Отправка"]').waitFor()
+    assert.equal(await synced.count(), 0)
+  } finally {
+    pullGate.resolve()
+  }
+  await synced.waitFor()
+  console.log('PASS касса подтверждает синхронизацию после ответа PostgreSQL')
   const kitchen = await login('/kds', '0000')
   const nav = (name) => till.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name, exact: true }).click()
-  const synced = till.getByTitle('Синхронизировано', { exact: true })
-  await synced.waitFor()
   await nav('Отчёты')
   const before = await sales(till)
 

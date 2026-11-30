@@ -5,6 +5,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DB=cf_migration_test
+case "${PGHOST:-localhost}" in
+  localhost|127.0.0.1|::1) ;;
+  *) echo 'Migration tests require a local PostgreSQL host.' >&2; exit 1 ;;
+esac
+if [[ -n "${PGHOSTADDR:-}" || -n "${PGSERVICE:-}" ]]; then
+  echo 'Unset PGHOSTADDR and PGSERVICE before running migration tests.' >&2
+  exit 1
+fi
 if [ -n "${PGHOST:-}" ]; then as() { "$@"; }; else as() { sudo -u postgres "$@"; }; fi
 as dropdb --if-exists "$DB"
 # Match Cyrillic case handling even on Windows clusters initialized with the C locale.

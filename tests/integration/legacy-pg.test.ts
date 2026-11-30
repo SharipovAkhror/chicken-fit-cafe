@@ -10,15 +10,19 @@ import { uuidv5 } from '@/domain/ids'
 import menu from '@/content/menu.json'
 import { buildFixture } from '../unit/fixtures'
 
-const run = process.env.LOCAL_PG ? describe : describe.skip
+const run = process.env.LOCAL_PG || process.env.npm_lifecycle_event === 'test:pg' ? describe : describe.skip
 const recoveryFixture = process.env.ERP_RECOVERY_FIXTURE
 const recoveryShifts = process.env.ERP_RECOVERY_SHIFTS
 // локально — через sudo -u postgres (run-local.sh), в CI — по PGHOST/PGUSER/PGPASSWORD (сервис postgres)
-const PSQL_ARGS = ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-d', process.env.PGDATABASE ?? 'cf_migration_test']
 function psql(sql: string) {
-  const args = [...PSQL_ARGS, '-f', '-']
+  const { PGHOST, PGHOSTADDR, PGSERVICE, PGDATABASE = 'cf_migration_test' } = process.env
+  if (PGDATABASE !== 'cf_migration_test' || PGHOSTADDR || PGSERVICE ||
+      (PGHOST && !['localhost', '127.0.0.1', '::1'].includes(PGHOST))) {
+    throw new Error('Legacy integration tests require local PostgreSQL and the cf_migration_test database.')
+  }
+  const args = ['-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-d', PGDATABASE, '-f', '-']
   const options = { encoding: 'utf8' as const, input: sql }
-  const output = process.env.PGHOST
+  const output = PGHOST
     ? execFileSync('psql', args, options)
     : execFileSync('sudo', ['-u', 'postgres', 'psql', ...args], options)
   return output.trim().split(/\r?\n/u)

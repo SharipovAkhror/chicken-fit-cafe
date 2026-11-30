@@ -3,7 +3,7 @@ const nextConfig = {
   agentRules: false,
   devIndicators: false,
   ...(process.env.CHICKENFIT_LOCAL_PREVIEW === '1' ? {
-    distDir: '.next-preview',
+    distDir: process.env.CHICKENFIT_PREVIEW_ISOLATED === '1' ? '.next-preview-isolated' : '.next-preview',
     async rewrites() {
       return ['rest/v1/rpc', 'storage/v1'].map((path) => ({
         source: `/${path}/:resource*`,

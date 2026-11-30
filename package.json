@@ -11,11 +11,12 @@
     "start": "next start",
     "preview:local": "node scripts/local-preview.mjs",
     "preview:catalog": "node scripts/sync-preview-catalog.mjs",
+    "check:access": "node scripts/check-access.mjs",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:migrations": "bash supabase/tests/run-local.sh",
-    "test:pg": "LOCAL_PG=1 vitest run tests/integration",
+    "test:pg": "vitest run tests/integration",
     "test:e2e": "node tests/e2e/smoke.mjs",
     "check": "npm run lint && npm run typecheck && npm test && npm run build"
   },

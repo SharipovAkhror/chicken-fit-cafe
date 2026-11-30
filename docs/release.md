@@ -13,6 +13,7 @@
 
 ## Релиз
 1. Ветка от `main` → push → PR (шаблон с `Closes #N`) → CI зелёный: `check`, `migrations`, `e2e`.
+   Выполните `npm run check:access -- --production` перед работой с рабочим окружением. Проверьте восстановление свежей копии базы в отдельном окружении. [Резервное копирование и восстановление](operations.md#восстановление-из-json-бэкапа)
 2. Новые миграции — в Supabase **до** мержа ([`migrations.md`](migrations.md#применение-в-прод-supabase-ikvontqurgzopdmsdmla)).
 3. Согласие владельца → merge PR или `git checkout main && git merge --ff-only <ветка> && git push origin main`.
 4. Vercel собирает прод (~1 мин); дождаться `READY` (дашборд или `vercel ls … --prod`).

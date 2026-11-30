@@ -48,6 +48,7 @@ export function SyncBadge({ compact = false }: { compact?: boolean }) {
   const [Icon, color, label] = !s.configured ? [CloudOff, 'var(--warning)', 'Только локально']
     : !s.online || s.lastError ? [CloudOff, 'var(--warning)', `Офлайн${s.pending ? ` · в очереди ${s.pending}` : ''}`]
     : s.pending > 0 || s.syncing ? [RefreshCw, 'var(--info)', `Отправка${s.pending ? ` · ${s.pending}` : ''}`]
+    : !s.lastSyncAt ? [RefreshCw, 'var(--info)', 'Проверяем связь']
     : [Cloud, 'var(--success)', 'Синхронизировано']
   return (
     <span className={className} role="status" style={{ color }} aria-label={compact ? label : undefined} title={label}>

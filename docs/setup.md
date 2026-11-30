@@ -1,5 +1,33 @@
 # Установка, окружения, тесты
 
+## С нуля с тестовой базой
+
+Установите Git, Node.js 24 и Docker с Compose. Клонируйте репозиторий, откройте его каталог и запустите следующие команды.
+
+```powershell
+npm.cmd ci
+docker compose up -d --wait
+$env:CHICKENFIT_PREVIEW_PG_PORT = '55433'
+$env:CHICKENFIT_PREVIEW_PG_PASSWORD = 'chickenfit-preview'
+npm.cmd run preview:local
+```
+
+В macOS и Linux используйте `npm` и задайте эти же две переменные через `export`. Скрипт создаёт тестовую базу из миграций и наполняет её каталогом из Git. Откройте [кассу](http://127.0.0.1:3100/pos). Тестовые PIN приведены ниже. Запись идёт в PostgreSQL на `127.0.0.1:55433`. Данные контейнера хранятся в томе `preview-pg`. Для обычной остановки используйте Ctrl+C в окне приложения и `docker compose stop`.
+
+В отдельном терминале выполните `npm run check:access`. Для параллельной установки добавьте `-- --isolated` к командам запуска и проверки. Эта касса открывается на порту 3110.
+
+## Проверка доступа
+
+Запускайте команду из текущего рабочего каталога перед задачей, которая зависит от базы.
+
+| Команда | Что подтверждает |
+|---|---|
+| `npm run check:access` | Страница кассы и фактическое получение каталога из локальной базы |
+| `npm run check:access -- --isolated` | Те же проверки для локальной кассы на 3110 |
+| `npm run check:access -- --production` | Доступ к нужному проекту Vercel и чтение внутреннего каталога рабочей Supabase |
+
+Для рабочей проверки установите Vercel CLI и Supabase CLI с поддержкой `db query --remote --read-only` и войдите через `vercel login` и `supabase login`. Результат по каждому сервису выводится в JSON. `blocked` означает сбой конкретной проверки, код завершения 1. Проверка чтения подтверждает только доступ к чтению.
+
 ## Локальная проверка ERP на этом Windows-компьютере
 
 Откройте [кассу](http://127.0.0.1:3100/pos). Тестовый PIN администратора — `12345678`, кассира — `1234`. Раздел «Кухня» работает в той же кассе и с тем же входом. Для отдельного устройства есть [экран кухни](http://127.0.0.1:3100/kds) и тестовый PIN `0000`.
@@ -67,11 +95,11 @@ Supabase CLI (`brew install supabase/tap/supabase` или `npx supabase`) + `sup
 | `npm run check` | lint, typecheck, unit (Vitest), build | — |
 | `npm run test:migrations` | stub Supabase → фикстура прод-схемы → все миграции ×2 → SQL-тесты | Postgres 17 |
 | `npm run test:pg` | импорт legacy-фикстуры через `pos_apply_mutation` (после `test:migrations`) | Postgres 17 |
-
-Для пробного импорта проверенных оплаченных чеков задайте `ERP_RECOVERY_FIXTURE` с обезличенными `orders` и `keys`. При наличии связанных смен задайте `ERP_RECOVERY_SHIFTS` с их `keys`. Тест принимает только `127.0.0.1:55432` и БД `cf_migration_test`. Он сверяет суммы по дням и повторную загрузку, затем откатывает транзакцию.
 | `npm run test:e2e` | Playwright smoke всех экранов с моком RPC, реальную БД не трогает | `npm run build && npx next start -p 3100` |
 | `node tests/e2e/real-supabase-readonly.mjs` | прод: вход, pull, отчёты, выход — без записи заказов | `BASE`, `SHARE`, `ADMIN_PIN` |
 | `node tests/e2e/real-supabase-e2e.mjs` | пишет в прод-БД как тестовый сотрудник (`dev_test`); запускать осознанно | `TEST_PIN`, затем очистка |
+
+Для пробного импорта проверенных оплаченных чеков задайте `ERP_RECOVERY_FIXTURE` с обезличенными `orders` и `keys`. При наличии связанных смен задайте `ERP_RECOVERY_SHIFTS` с их `keys`. Тест принимает только `127.0.0.1:55432` и БД `cf_migration_test`. Он сверяет суммы по дням и повторную загрузку, затем откатывает транзакцию.
 
 Локальный Postgres 17 для миграций — любой из вариантов:
 ```bash
@@ -82,3 +110,5 @@ npm run test:migrations && npm run test:pg
 # или системный кластер (Debian/Ubuntu): без PGHOST скрипты ходят через `sudo -u postgres`
 sudo service postgresql start && npm run test:migrations && npm run test:pg
 ```
+
+В PowerShell с установленным Git for Windows и клиентом PostgreSQL задайте те же `PG*` переменные через `$env:`, затем выполните `& 'C:/Program Files/Git/bin/bash.exe' supabase/tests/run-local.sh` и `npm.cmd run test:pg`. Укажите порт своего локального PostgreSQL в `PGPORT` (у Compose выше это `55433`).
