@@ -94,6 +94,16 @@ try {
   assert.equal(lost.result.canonical_shift_id, drawer)
   assert.notEqual(lost.p_payload.id, drawer)
 
+  await second.page.waitForFunction((id) => new Promise((resolve) => {
+    const opening = indexedDB.open('cf2')
+    opening.onerror = () => resolve(false)
+    opening.onsuccess = () => {
+      const db = opening.result
+      const row = db.transaction('outbox').objectStore('outbox').index('mutationId').get(id)
+      row.onsuccess = () => { db.close(); resolve(row.result?.attempts > 0) }
+      row.onerror = () => { db.close(); resolve(false) }
+    }
+  }), lost.p_mutation_id, { polling: 100 })
   await second.page.clock.setFixedTime(new Date(time + 12_000))
   const duplicate = mutation(second.page, isOpen)
   const sale = mutation(second.page, (entry) => entry.p_kind === 'order.upsert' && entry.p_payload.paymentStatus === 'paid')
