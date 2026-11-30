@@ -49,7 +49,9 @@ describe('cash in reopened receipts', () => {
 it('uses the open drawer for the first payment of a receipt from a closed shift', async () => {
   const db = new LocalDb(`shift-first-payment-${crypto.randomUUID()}`)
   const order: Order = { ...receipt, reopenedAt: null, reopenPaidAmount: null, reopenPaidMethod: null }
-  const next: Shift = { ...shift, id: 'next-drawer', source: 'pos', status: 'open', closedAt: null, openedAt: new Date(Date.now() - 60_000).toISOString() }
+  const next: Shift = { ...shift, id: 'next-drawer', source: 'pos', status: 'open', closedAt: null, openedAt: '2026-11-30T12:00:00Z' }
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-11-30T13:00:00Z'))
   try {
     await db.shifts.add(shift)
     await db.orders.add(order)
@@ -75,6 +77,7 @@ it('uses the open drawer for the first payment of a receipt from a closed shift'
     })
     expect(await db.outbox.count()).toBe(0)
   } finally {
+    vi.useRealTimers()
     await db.delete()
   }
 })
@@ -107,4 +110,14 @@ it('rejects payment at the scheduled cutoff even before the till receives the cl
     vi.useRealTimers()
     await db.delete()
   }
+})
+
+it('uses the tender time in the offline report of a live receipt with no shift ID', () => {
+  const paid: Order = {
+    ...receipt, shiftId: null, source: 'pos', status: 'completed', paymentStatus: 'paid', paymentMethod: 'cash',
+  }
+  const inside = { ...paid, createdAt: '2026-11-27T11:59:00Z', paidAt: '2026-11-27T12:01:00Z' }
+  const outside = { ...paid, createdAt: '2026-11-27T17:59:00Z', paidAt: '2026-11-27T18:00:00Z' }
+  expect(localShiftSummary(shift, [inside, outside]).cash_revenue).toBe(40_000)
+  expect(localShiftSummary(shift, [{ ...inside, source: 'legacy_rescue' }]).cash_revenue).toBe(0)
 })

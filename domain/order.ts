@@ -155,10 +155,15 @@ export function operationalShiftCutoff(openedAt: string): number {
 
 /** Локальный расчёт итогов смены (резерв, когда сервер недоступен). Та же логика, что _shift_summary. */
 export function localShiftSummary(shift: Shift, orders: Order[]): ShiftSummary {
+  const start = Date.parse(shift.openedAt)
   const end = shift.closedAt ? Date.parse(shift.closedAt) : Date.now()
   const scoped = orders.filter((o) => (o.source === 'dev_test') === (shift.source === 'dev_test'))
-  const inShift = scoped.filter((o) =>
-    (o.shiftId === shift.id || (!o.shiftId && Date.parse(o.createdAt) >= Date.parse(shift.openedAt) && Date.parse(o.createdAt) < end)))
+  const inShift = scoped.filter((o) => {
+    if (o.shiftId) return o.shiftId === shift.id
+    const tender = o.source === 'pos' && o.paymentStatus === 'paid' ? o.paidAt : null
+    const timestamp = Date.parse(tender ?? o.createdAt)
+    return timestamp >= start && timestamp < end
+  })
   const paid = inShift.filter((o) => o.paymentStatus === 'paid' && o.status !== 'cancelled')
   const sum = (l: Order[]) => l.reduce((s, o) => s + o.total, 0)
   const cash = sum(paid.filter((o) => o.paymentMethod === 'cash'))
