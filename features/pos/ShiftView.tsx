@@ -121,7 +121,7 @@ export function ShiftView() {
         </section>
       ) : (
         <section className="panel p-4 grid gap-3">
-          <h2 className="text-xl font-bold">Смена закрыта</h2>
+          <h2 className="text-xl font-bold">{previous?.dirty ? 'Закрытие ждёт подтверждения' : 'Смена закрыта'}</h2>
           <p className="muted">Касса открывает смену автоматически с 17:00 до 23:00 по времени Самарканда.</p>
           <button className="btn justify-self-start" disabled={busy || !!mode} onClick={() => selectForm('open')}>Открыть вручную</button>
         </section>
