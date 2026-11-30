@@ -7,7 +7,7 @@ window_start as (
   select ((timezone('Asia/Samarkand', now())::date - 29)::timestamp at time zone 'Asia/Samarkand') as since
 ),
 catalog as (
-  select m.id, case
+  select m.id, m.name_ru, case
     when m.is_deleted then 'archived'
     when m.needs_review then 'review'
     when c.id is null or c.is_active is false then 'uncategorized_or_inactive'
@@ -16,6 +16,12 @@ catalog as (
   end as state
   from public.menu_items m
   left join public.categories c on c.id = m.category_id
+),
+old_reconciliation as (
+  select menu_item_id as id, max(changed_at) as last_hidden_at
+  from public.menu_item_history
+  where new_values = jsonb_build_object('id', menu_item_id, 'needsReview', true, 'available', false)
+  group by menu_item_id
 ),
 menu_history as (
   select h.menu_item_id, h.source, h.old_values, h.new_values
@@ -72,14 +78,18 @@ select jsonb_build_object(
     'total', (select count(*) from catalog),
     'public', (select count(*) from catalog where state in ('available', 'stop_list')),
     'by_state', (select coalesce(jsonb_object_agg(state, row_count), '{}'::jsonb)
-      from (select state, count(*) as row_count from catalog group by state) s)
+      from (select state, count(*) as row_count from catalog group by state) s),
+    'outside_public_menu', (select coalesce(jsonb_agg(to_jsonb(c) order by c.id), '[]'::jsonb)
+      from catalog c where c.state not in ('available', 'stop_list'))
   ),
   'legacy_recovery', jsonb_build_object(
     'snapshots', (select count(*) from public.legacy_snapshots),
     'last_snapshot', (select max(received_at) from public.legacy_snapshots),
     'october_backup_schema_present', exists (select 1 from pg_catalog.pg_namespace where nspname = 'backup_20261007'),
-    'products_hidden_by_old_reconciliation', (select count(distinct menu_item_id) from public.menu_item_history
-      where new_values = jsonb_build_object('id', menu_item_id, 'needsReview', true, 'available', false))
+    'products_hidden_by_old_reconciliation', (select count(*) from old_reconciliation),
+    'old_reconciliation_items', (select coalesce(jsonb_agg(jsonb_build_object(
+      'id', h.id, 'name_ru', c.name_ru, 'current_state', coalesce(c.state, 'absent'), 'last_hidden_at', h.last_hidden_at
+    ) order by h.id), '[]'::jsonb) from old_reconciliation h left join catalog c using(id))
   ),
   'menu_edits', (
     select coalesce(jsonb_object_agg(source, jsonb_build_object(
