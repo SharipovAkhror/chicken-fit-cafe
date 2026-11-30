@@ -60,7 +60,7 @@ function flushDraftPush(db: LocalDb, id: string) {
   void pushDraft(db, id)
 }
 
-export function OrderView({ initial, onBack, compact }: { initial: Order; onBack: (notice?: string) => void; compact: boolean; wide?: boolean }) {
+export function OrderView({ initial, onBack, compact }: { initial: Order; onBack: (notice?: string) => void; compact: boolean }) {
   const { db, session } = useRuntime()
   const menu = useMenu()
   const tables = useTables()

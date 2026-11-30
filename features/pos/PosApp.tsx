@@ -101,7 +101,6 @@ function PosApp() {
   const rescue = useRescueImport()
   const compact = useMedia('(max-width: 719px), (max-width: 900px) and (orientation: landscape)')
   const narrowHeader = useMedia('(max-width: 1040px)')
-  const wide = useMedia('(min-width: 1200px) and (orientation: landscape)')
   const isAdmin = role === 'admin'
 
   const openTable = (tableId: string) => {
@@ -167,7 +166,7 @@ function PosApp() {
             </div>
           )}
           {current ? (
-            <OrderView key={current.id} initial={current} compact={compact} wide={wide} onBack={(m?: string) => { setCurrent(null); if (m) toast(m) }} />
+            <OrderView key={current.id} initial={current} compact={compact} onBack={(m?: string) => { setCurrent(null); if (m) toast(m) }} />
           ) : tab === 'tables' ? (
             <TablesView orders={orders} onOpenTable={openTable} onOpenOrder={setCurrent}
               onNew={(type) => setCurrent(newOrder({ type, cashierName: session!.staff.name, shiftId: shift?.id, deviceId: deviceId! }))} />
