@@ -89,7 +89,9 @@ try {
   await payButton.click()
   const payment = till.getByRole('dialog', { name: /Оплата · заказ №\d+/ })
   const orderNumber = (await payment.getByRole('heading').innerText()).match(/№(\d+)$/)[1]
-  const ticket = kitchen.getByRole('article').filter({ has: kitchen.getByText('№' + orderNumber, { exact: true }) })
+  const ticket = kitchen.getByRole('article')
+    .filter({ has: kitchen.getByText('№' + orderNumber, { exact: true }) })
+    .filter({ has: kitchen.getByText(new RegExp('^' + table + '(?: · оплачен)?$')) })
   await ticket.getByRole('listitem').getByText('1 × ' + dish, { exact: true }).waitFor()
   await payment.getByRole('radio', { name: 'Click / Payme' }).click()
   await payment.getByRole('checkbox', { name: 'Печатать чек' }).uncheck()
