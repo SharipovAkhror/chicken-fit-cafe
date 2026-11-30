@@ -67,6 +67,8 @@ export type RescueRow = {
 
 export type KvRow = { key: string; value: unknown }
 
+export const PULL_CURSOR_KEY = 'lastPullV3'
+
 export class LocalDb extends Dexie {
   kv!: Table<KvRow, string>
   menu!: Table<MenuItemRow, string>

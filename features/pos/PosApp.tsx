@@ -10,7 +10,7 @@ import { SettingsView } from './SettingsView'
 import { PinLogin } from './PinLogin'
 import { TablesView } from './TablesView'
 import { OrderView } from './OrderView'
-import { ShiftView } from './ShiftView'
+import { ShiftConflictNotices, ShiftView } from './ShiftView'
 import { ReportsView } from './ReportsView'
 import { DebtsView } from './DebtsView'
 import { HistoryView } from './HistoryView'
@@ -159,6 +159,7 @@ function PosApp() {
         </header>
         <main className="shell-content" style={{ minWidth: 0 }}>
           <OrderConflictNotice />
+          {role !== 'kitchen' && <ShiftConflictNotices />}
           {!current && (
             <div className="notices empty:hidden">
               <RescueBanner r={rescue} />

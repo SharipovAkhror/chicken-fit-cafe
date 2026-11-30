@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { rpc } from '@/data/api'
+import { dismissShiftAliasNotice, getShiftAlias, listShiftAliasNotices } from '@/data/shift-aliases'
 import { formatUZS } from '@/domain/money'
 import { localShiftSummary, type Shift, type ShiftSummary } from '@/domain/order'
 import { useRuntime, api, getEngine, useSyncState } from '@/features/app/runtime'
@@ -12,10 +13,29 @@ import { printJob } from './print'
 import { useOpenShift } from './useData'
 import { cacheShiftRows } from './shifts'
 
-type Report = { summary: ShiftSummary; local: boolean }
+type Report = { shiftId: string; summary: ShiftSummary; local: boolean }
 type CashMode = 'open' | 'opening-cash' | 'close' | 'reconcile'
 const date = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Asia/Samarkand', dateStyle: 'short', timeStyle: 'short' })
 const money = (value: number) => `${formatUZS(value)} сум`
+
+export function ShiftConflictNotices() {
+  const { db } = useRuntime()
+  const notices = useLiveQuery(() => listShiftAliasNotices(db), [db])
+  if (!notices?.length) return null
+  return (
+    <div className="notices">
+      {notices.map(({ id, alias }) => (
+        <div key={id} className="banner banner-warn flex flex-wrap items-center justify-between gap-2" role="alert">
+          <div>
+            {alias.opening && !alias.opening.dismissed && <p>На сервере уже была открыта смена. Размен с этой кассы сохранён отдельно.</p>}
+            {alias.closing && !alias.closing.dismissed && <p>Закрытие с этой кассы не изменило смену на сервере. Пересчёт сохранён отдельно.</p>}
+          </div>
+          <button className="btn" onClick={() => void dismissShiftAliasNotice(db, id, alias)}>Понятно</button>
+        </div>
+      ))}
+    </div>
+  )
+}
 
 export function ShiftView() {
   const { db, session, deviceId } = useRuntime()
@@ -31,6 +51,10 @@ export function ShiftView() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  const [pendingCloseId, setPendingCloseId] = useState<string | null>(null)
+  const pendingCloseAlias = useLiveQuery(() => pendingCloseId ? getShiftAlias(db, pendingCloseId) : undefined, [db, pendingCloseId])
+  const reportId = report?.shiftId
+  const reportAlias = useLiveQuery(() => reportId ? getShiftAlias(db, reportId) : undefined, [db, reportId])
   const previous = last?.[0]
   const unreconciled = last?.find((s) => s.source === 'pos' && s.countedCash == null)
   const missingOpening = !!target?.autoWindow && !target.openingCashConfirmedAt
@@ -43,6 +67,7 @@ export function ShiftView() {
     setBusy(true)
     setError('')
     setNotice('')
+    setPendingCloseId(null)
     try { await fn() }
     catch { setError('Действие не подтверждено. Проверьте связь и повторите.') }
     finally { setBusy(false) }
@@ -53,13 +78,13 @@ export function ShiftView() {
     if (online && await db.outbox.count() === 0) {
       try {
         const summary = await api.reportShift(session!.token, s.id) as unknown as ShiftSummary
-        setReport({ summary, local: false })
+        setReport({ shiftId: s.id, summary, local: false })
         return
       } catch (cause) { if (!allowLocal) throw cause }
     } else if (!allowLocal) {
       throw new Error('Waiting for server')
     }
-    setReport({ summary: localShiftSummary(s, await db.orders.toArray()), local: true })
+    setReport({ shiftId: s.id, summary: localShiftSummary(s, await db.orders.toArray()), local: true })
   }
   const saveCash = () => act(async () => {
     const amount = Number(cash)
@@ -74,17 +99,18 @@ export function ShiftView() {
       const closed = await closeShift(db, target, amount, notes)
       await getEngine().sync()
       setReport(null)
+      const alias = await getShiftAlias(db, closed.id)
       let confirmed: ShiftSummary | undefined
-      if (await db.outbox.count() === 0) {
+      if (!alias && await db.outbox.count() === 0) {
         try { confirmed = await api.reportShift(session!.token, closed.id) as unknown as ShiftSummary }
         catch { /* Серверный итог можно запросить после восстановления связи. */ }
       }
       if (confirmed && !confirmed.closed_at) {
         setError('Смена ещё открыта на сервере. Проверьте X-отчёт перед закрытием.')
       } else if (confirmed?.counted_cash == null) {
-        setNotice('Закрытие записано на этой кассе. Итог ждёт подтверждения сервера.')
+        if (!alias?.closing) setPendingCloseId(closed.id)
       } else if (confirmed.counted_cash !== amount) {
-        setReport({ summary: confirmed, local: false })
+        setReport({ shiftId: closed.id, summary: confirmed, local: false })
         setError(`На сервере уже записан пересчёт ${money(confirmed.counted_cash)}. Сверьте итог смены.`)
       } else {
         setNotice('Смена закрыта. Итог доступен для просмотра и печати.')
@@ -160,8 +186,9 @@ export function ShiftView() {
         </div>
       </section>}
       {notice && <p className="banner" role="status">{notice}</p>}
+      {pendingCloseId && !pendingCloseAlias?.closing && <p className="banner" role="status">Закрытие записано на этой кассе. Итог ждёт подтверждения сервера.</p>}
       {error && <p className="banner banner-danger" role="alert">{error}</p>}
-      {report && <ReportCard report={report} />}
+      {report && !reportAlias && <ReportCard report={report} />}
     </div>
   )
 }

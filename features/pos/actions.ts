@@ -6,6 +6,7 @@ import type { LocalDb, MenuItemRow } from '@/data/local-db'
 import { readKitchenTickets, writeKitchenTickets } from '@/data/kitchen'
 import { enqueue, hasPendingMerge, mutationEntityIds } from '@/data/outbox'
 import { orderToPayload, shiftToPayload } from '@/data/mappers'
+import { getShiftAlias, resolveShiftId } from '@/data/shift-aliases'
 import { getEngine } from '@/features/app/runtime'
 
 export function newOrder(p: { type: OrderType; tableId?: string | null; cashierName: string; shiftId?: string | null; deviceId: string }): Order {
@@ -41,14 +42,15 @@ async function stageOrder(db: LocalDb, o: Order, extra: Record<string, unknown> 
   if (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null))) {
     throw new Error('Заказ уже изменён. Откройте его заново.')
   }
-  const next: Order = { ...o, number: stored?.number || o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false }
+  const shiftId = o.shiftId ? await resolveShiftId(db, o.shiftId) : o.shiftId
+  const next: Order = { ...o, shiftId, number: stored?.number || o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false }
   await db.orders.put(next)
   await enqueue(db, 'order.upsert', next.id, orderToPayload(next, extra))
   return next
 }
 
 export async function saveOrder(db: LocalDb, o: Order, extra: Record<string, unknown> = {}): Promise<Order> {
-  const next = await db.transaction('rw', db.orders, db.outbox, db.kv, () => stageOrder(db, o, extra))
+  const next = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => stageOrder(db, o, extra))
   getEngine().kick()
   return next
 }
@@ -84,8 +86,9 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
     const current = stored ?? o
     const paymentTime = Date.now()
     const paidAt = new Date(paymentTime).toISOString()
-    const originalShift = current.shiftId ? await db.shifts.get(current.shiftId) : undefined
-    let paymentShiftId = current.shiftId
+    const originalShiftId = current.shiftId ? await resolveShiftId(db, current.shiftId) : current.shiftId
+    const originalShift = originalShiftId ? await db.shifts.get(originalShiftId) : undefined
+    let paymentShiftId = originalShiftId
     if (originalShift && !coversPayment(originalShift, paymentTime)) {
       if (prepaidOf(current) > 0) throw new Error('Исходная смена закрыта. Подтвердите возврат и оформите новый заказ.')
       const openShifts = await db.shifts.where('status').equals('open').filter((shift) => shift.source !== 'legacy_rescue' &&
@@ -111,7 +114,7 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
       changeAmount: method === 'cash' && cashReceived ? Math.max(0, cashReceived - o.total) : null,
       status,
       kitchenSentAt: o.kitchenSentAt ?? stored?.kitchenSentAt ?? (status === 'sent' ? new Date().toISOString() : null),
-    }, { shiftId: current.shiftId })
+    }, { shiftId: originalShiftId })
   })
   getEngine().kick()
   return next
@@ -222,11 +225,12 @@ export async function openShift(db: LocalDb, cashierName: string, initialCash: n
 }
 
 export async function closeShift(db: LocalDb, s: Shift, countedCash: number, notes: string): Promise<Shift> {
-  const next = await db.transaction('rw', db.shifts, db.outbox, async () => {
+  const next = await db.transaction('rw', db.shifts, db.outbox, db.kv, async () => {
     const current = await db.shifts.get(s.id) ?? s
     if (current.status === 'closed' && (current.countedCash != null || current.source === 'legacy_rescue')) return current
     const closed: Shift = { ...current, closedAt: current.closedAt ?? new Date().toISOString(), countedCash, status: 'closed', notes, dirty: true }
-    await db.shifts.put(closed)
+    // A form opened before sync may still contain the losing ID. Send its count for audit.
+    if (!await getShiftAlias(db, current.id)) await db.shifts.put(closed)
     await enqueue(db, 'shift.upsert', current.id, shiftToPayload(closed))
     return closed
   })
@@ -236,11 +240,12 @@ export async function closeShift(db: LocalDb, s: Shift, countedCash: number, not
 
 /** Черновик (корзина) — только локально, без отправки; pull его не перезапишет (dirty). */
 export async function saveDraftLocal(db: LocalDb, o: Order): Promise<void> {
-  await db.transaction('rw', db.orders, db.outbox, async () => {
+  await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
     const stored = await db.orders.get(o.id)
     if (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null))) return
     if (await hasPendingMerge(db, o.id)) return
-    await db.orders.put({ ...o, number: stored?.number || o.number, updatedAt: new Date().toISOString(), dirty: true })
+    const shiftId = o.shiftId ? await resolveShiftId(db, o.shiftId) : o.shiftId
+    await db.orders.put({ ...o, shiftId, number: stored?.number || o.number, updatedAt: new Date().toISOString(), dirty: true })
   })
 }
 

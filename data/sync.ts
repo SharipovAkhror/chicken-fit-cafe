@@ -8,7 +8,7 @@ import { ServerError } from './api'
 import { applyKitchenTickets } from './kitchen'
 import { categoryFromRow, menuFromRow, orderFromRow, shiftFromRow, tableFromRow } from './mappers'
 import { flushOutbox, mutationEntityIds } from './outbox'
-import { kvGet, kvSet, type LocalDb } from './local-db'
+import { kvGet, kvSet, PULL_CURSOR_KEY, type LocalDb } from './local-db'
 import { loadSession, saveSession } from './session'
 
 export type SyncState = {
@@ -191,15 +191,14 @@ export class SyncEngine {
       if (fr.stoppedBy === 'unauthorized') throw new ServerError('unauthorized', false, 'unauthorized')
       // Один полный pull после обновления возвращает серверное состояние меню
       // на устройства, где могла остаться отменённая автосверка старой кассы.
-      const cursorKey = 'lastPullV3'
       const scope = `${session.staff.role}:${session.staff.id}`
-      const cursor = await kvGet<{ scope: string; at: string }>(this.db, cursorKey)
+      const cursor = await kvGet<{ scope: string; at: string }>(this.db, PULL_CURSOR_KEY)
       const since = !fr.needsFullPull && cursor?.scope === scope ? cursor.at : null
       const data = await this.api.pull(session.token, since)
       if ((await loadSession(this.db))?.token !== session.token) return
       await applyPull(this.db, data, since === null)
       // запас 5 с на расхождение часов/транзакций; дубли при pull безвредны
-      await kvSet(this.db, cursorKey, { scope, at: new Date(new Date(data.server_time).getTime() - 5000).toISOString() })
+      await kvSet(this.db, PULL_CURSOR_KEY, { scope, at: new Date(new Date(data.server_time).getTime() - 5000).toISOString() })
       this.set({ online: true, lastSyncAt: new Date().toISOString(), lastError: fr.stoppedBy === 'network' ? 'Нет связи с сервером' : null, sessionExpired: false })
     } catch (e) {
       const err = e as ServerError

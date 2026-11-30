@@ -7,6 +7,7 @@ import { uuidv4 } from '@/domain/ids'
 import type { Api } from './api'
 import { ServerError } from './api'
 import type { LocalDb, MutationKind, OutboxRow } from './local-db'
+import { acknowledgeShiftAlias, resolveShiftId } from './shift-aliases'
 
 export async function enqueue(
   db: LocalDb,
@@ -49,8 +50,10 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
   const res: FlushResult = { sent: 0, failed: 0, blocked: 0 }
   const rows = await db.outbox.orderBy('seq').toArray()
   const blockedEntities = new Set<string>()
+  const blockedOpenings = new Set<string>()
   for (const row of rows) {
     const entities = mutationEntityIds(row)
+    const opening = row.kind === 'shift.upsert' && row.payload.status === 'open'
     if (kitchenOnly && row.kind !== 'order.set_status') {
       for (const entity of entities) blockedEntities.add(entity)
       continue
@@ -61,24 +64,37 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
       continue
     }
     // FIFO в пределах сущности: если ранняя мутация заблокирована/ждёт — поздние по той же сущности ждут тоже
-    if (row.blocked || row.nextAttemptAt > now() || entities.some((entity) => blockedEntities.has(entity))) {
+    const shiftId = row.payload.shiftId
+    const waitingForOpening = (row.kind === 'order.upsert' || row.kind === 'order.merge') &&
+      typeof shiftId === 'string' && blockedOpenings.has(shiftId)
+    if (row.blocked || row.nextAttemptAt > now() || waitingForOpening || entities.some((entity) => blockedEntities.has(entity))) {
       for (const entity of entities) blockedEntities.add(entity)
+      if (opening) blockedOpenings.add(row.entityId)
       if (row.blocked) res.blocked++
       continue
     }
     try {
       const { duplicate, result } = await api.applyMutation(token, row.mutationId, row.kind, row.payload)
       const rejection = result && typeof result === 'object' && 'ignored' in result ? result : undefined
-      if (row.kind === 'order.upsert' && rejection?.ignored === 'payment_shift_closed' &&
+      if (row.kind === 'shift.upsert' && (rejection?.ignored === 'shift_open_conflict' || rejection?.ignored === 'shift_alias_close')) {
+        const phase = rejection.ignored === 'shift_open_conflict' ? 'opening' : 'closing'
+        const id = 'id' in rejection ? rejection.id : undefined
+        const canonical = 'canonical_shift_id' in rejection ? rejection.canonical_shift_id : undefined
+        if (id !== row.entityId || row.payload.id !== id || row.payload.status !== (phase === 'opening' ? 'open' : 'closed') ||
+            typeof canonical !== 'string' || !canonical || canonical === id) {
+          throw new ServerError('Invalid shift conflict acknowledgement', true)
+        }
+        await acknowledgeShiftAlias(db, row, canonical, phase)
+      } else if (row.kind === 'order.upsert' && rejection?.ignored === 'payment_shift_closed' &&
           'status' in rejection && rejection.status === null) {
         // The server has no order to return in the next pull. Keep the cart as a recoverable draft.
-        await db.transaction('rw', db.orders, db.outbox, async () => {
+        await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
           const local = await db.orders.get(row.entityId)
           if (local?.paymentStatus === 'paid' && local.paidAt === row.payload.paidAt) {
             await db.orders.update(row.entityId, {
               status: 'open', paymentStatus: 'unpaid', paidAt: null, paymentMethod: null, kitchenSentAt: null,
               cashReceived: null, changeAmount: null, dirty: true,
-              shiftId: typeof row.payload.shiftId === 'string' ? row.payload.shiftId : null,
+              shiftId: typeof shiftId === 'string' ? await resolveShiftId(db, shiftId) : null,
             })
           }
           await db.outbox.delete(row.seq!)
@@ -125,6 +141,7 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
         blocked: permanent,
       } satisfies Partial<OutboxRow>)
       for (const entity of entities) blockedEntities.add(entity)
+      if (opening) blockedOpenings.add(row.entityId)
       if (permanent) res.blocked++
       else res.failed++
       if (!err.permanent) {
