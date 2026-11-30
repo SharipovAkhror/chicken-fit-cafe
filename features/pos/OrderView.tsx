@@ -3,14 +3,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { LocalDb } from '@/data/local-db'
 import { hasPendingMerge } from '@/data/outbox'
-import { ArrowLeft, ArrowRightLeft, Ban, CheckCircle2, ChefHat, Clock3, Coffee, Flame, HandPlatter, LayoutGrid, Minus, MoreHorizontal, Plus, Printer, ReceiptText, RotateCcw, Salad, Search, ShoppingBasket, Soup, StickyNote, Utensils, Wallet, Wheat, X } from 'lucide-react'
+import { ArrowLeft, ArrowRightLeft, Ban, CheckCircle2, ChefHat, Clock3, Coffee, Flame, HandPlatter, LayoutGrid, Minus, MoreHorizontal, Plus, Printer, ReceiptText, RotateCcw, Salad, Search, ShoppingBasket, Soup, StickyNote, Truck, Utensils, Wallet, Wheat, X } from 'lucide-react'
 import { addItem, baseName, cartCount, gramsOf, isPriceOverridden, lineTotal, setQty, updateLine } from '@/domain/cart'
 import { PAYMENT_LABEL, TYPE_LABEL, amountDue, displayStatus, isActive, isClosed, prepaidOf, type Order, type PaymentMethod } from '@/domain/order'
 import { formatUZS } from '@/domain/money'
 import { kindOf, optionsOf, hasOptions, pricePerKgOf, type ProductOptions } from '@/domain/product'
 import { PORTION, portionOf, type PortionSize } from '@/domain/garnish'
 import type { MenuItemRow } from '@/data/local-db'
-import { useRuntime } from '@/features/app/runtime'
+import { useRuntime, useSyncState } from '@/features/app/runtime'
 import { Modal, Money } from './common'
 import { PaymentDialog } from './PaymentDialog'
 import { markPrecheck, pay, pushOrderDraft, saveDraftLocal, saveMenuItem, saveOrder, sendToKitchen, withTotals } from './actions'
@@ -25,9 +25,11 @@ import { useNow } from './Insights'
 import { toast } from './toast'
 import { daySales, dayOf, durationLabel, timerTone } from '@/domain/metrics'
 import { preferredWeights } from '@/domain/weight-presets'
+import { useDeliveryHandoffs } from './DeliveryDesk'
 import './order-workspace.css'
 
 const NO_ORDERS: Order[] = []
+const deliveryClock = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Asia/Samarkand', hour: '2-digit', minute: '2-digit' })
 const CATEGORY_ICONS: Record<string, typeof Flame> = {
   chicken: Flame, breakfast: Wheat, soups: Soup, mains: Utensils, sides: HandPlatter, salads: Salad, drinks: Coffee,
 }
@@ -66,6 +68,15 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
   const tables = useTables()
   const active = useActiveOrders() ?? NO_ORDERS
   const [order, setOrder] = useState<Order>(initial)
+  const { online } = useSyncState()
+  const handoffs = useDeliveryHandoffs(order.type === 'delivery')
+  const handoff = handoffs?.find((row) => row.order_id === order.id)
+  const handoffQueued = useLiveQuery(
+    () => order.type === 'delivery' ? db.outbox.where('entityId').equals(order.id).filter((row) => row.payload.deliveryHandoff === true).first() : undefined,
+    [db, order.id, order.type],
+  )
+  const [sendingHandoff, setSendingHandoff] = useState(false)
+  const [handoffError, setHandoffError] = useState<string | null>(null)
   const pendingMerge = useLiveQuery(() => hasPendingMerge(db, order.id), [db, order.id], false)
   const [cat, setCat] = useState<string | null>(null)
   const [q, setQ] = useState('')
@@ -129,24 +140,28 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
   }
 
   const needle = q.trim().toLowerCase()
+  const top = useMemo(() => daySales(active, dayOf(new Date(now).toISOString())).top, [active, now])
+  const hitById = useMemo(() => new Map(top.map((t) => [t.id, t.qty])), [top])
   const items = useMemo(() => (menu?.items ?? []).filter((i) => (needle ? i.nameRu.toLowerCase().includes(needle) : !cat || i.categoryId === cat)), [menu, cat, needle])
   const productGroups = useMemo(() => {
     if (needle || cat || !menu) return [{ id: '', title: '', items }]
     const titles = new Map(menu.categories.map((c) => [c.id, c.titleRu]))
+    const byId = new Map(items.filter((item) => item.available).map((item) => [item.id, item]))
+    const frequent = top.slice(0, 5).flatMap(({ id }) => byId.get(id) ?? []).slice(0, 3)
+    const frequentIds = new Set(frequent.map((item) => item.id))
     const groups = new Map<string, MenuItemRow[]>()
     for (const item of items) {
+      if (frequentIds.has(item.id)) continue
       const key = item.categoryId && titles.has(item.categoryId) ? item.categoryId : ''
       const group = groups.get(key) ?? []
       group.push(item)
       groups.set(key, group)
     }
-    return [...menu.categories.map((c) => c.id), ''].flatMap((id) => groups.has(id)
+    const ordered = [...menu.categories.map((c) => c.id), ''].flatMap((id) => groups.has(id)
       ? [{ id, title: titles.get(id) ?? 'Без категории', items: groups.get(id)! }] : [])
-  }, [cat, items, menu, needle])
+    return frequent.length ? [{ id: 'frequent-sales', title: 'Часто заказывают сегодня', items: frequent }, ...ordered] : ordered
+  }, [cat, items, menu, needle, top])
   useEffect(() => { if (productGrid.current) productGrid.current.scrollTop = 0 }, [cat, needle])
-  // хиты сегодня (топ-5 по количеству) — из тех же локальных заказов, что и экран «Зал»
-  const top = useMemo(() => daySales(active, dayOf(new Date(now).toISOString())).top, [active, now])
-  const hitById = useMemo(() => new Map(top.map((t) => [t.id, t.qty])), [top])
   const qtyById = useMemo(() => {
     const m = new Map<string, number>()
     for (const l of order.items) m.set(l.id, (m.get(l.id) ?? 0) + (l.weightKg ? 1 : l.qty))
@@ -192,6 +207,26 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
       sendingRef.current = false
       setSending(false)
       toast('Не удалось сохранить заказ для кухни. Проверьте заказ и повторите.', 'warn')
+    }
+  }
+  const handToTill = async () => {
+    if (sendingHandoff || handoffQueued || handoff) return
+    const phone = (order.customerPhone ?? '').replace(/\D/g, '')
+    if (!order.items.length || !order.deliveryAddress?.trim() || phone.length < 7 || phone.length > 15) {
+      setHandoffError('Добавьте блюдо, адрес и телефон из 7–15 цифр.')
+      return
+    }
+    setHandoffError(null)
+    setSendingHandoff(true)
+    try {
+      const draft = draftTimers.get(order.id)
+      if (draft) clearTimeout(draft.t)
+      draftTimers.delete(order.id)
+      setOrder(await saveOrder(db, order, { deliveryHandoff: true }))
+    } catch {
+      setHandoffError('Не удалось записать доставку. Откройте заказ заново и повторите.')
+    } finally {
+      setSendingHandoff(false)
     }
   }
   const precheck = async () => {
@@ -273,14 +308,14 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
           </div>
         )}
       </div>
-      {order.type === 'delivery' && !locked && (
-        <div className="p-3 grid gap-2" style={{ borderBottom: '1px solid var(--border)' }}>
-          <input className="input" inputMode="tel" placeholder="Телефон" value={order.customerPhone ?? ''} onChange={(e) => update({ ...order, customerPhone: e.target.value })} />
-          <input className="input" placeholder="Адрес" value={order.deliveryAddress ?? ''} onChange={(e) => update({ ...order, deliveryAddress: e.target.value })} />
-          <input className="input" inputMode="numeric" placeholder="Стоимость доставки" value={order.deliveryFee || ''}
-            onChange={(e) => update(withTotals(order, order.items, order.discountPercent, 0, Number(e.target.value.replace(/\D/g, '')) || 0))} />
-        </div>
-      )}
+      {order.type === 'delivery' && <div className="delivery-contact">
+        {locked ? <p>{[order.deliveryAddress, order.customerPhone].filter(Boolean).join(' · ') || 'Контакты не указаны'}</p> : <>
+          <label className="field-label">Адрес<input className="input" autoComplete="off" value={order.deliveryAddress ?? ''} onChange={(e) => update({ ...order, deliveryAddress: e.target.value })} /></label>
+          <label className="field-label">Телефон<input className="input" type="tel" autoComplete="off" value={order.customerPhone ?? ''} onChange={(e) => update({ ...order, customerPhone: e.target.value })} /></label>
+          <label className="field-label">Доставка, сум<input className="input" inputMode="numeric" value={order.deliveryFee || ''}
+            onChange={(e) => update(withTotals(order, order.items, order.discountPercent, 0, Number(e.target.value.replace(/\D/g, '')) || 0))} /></label>
+        </>}
+      </div>}
       <LineList ref={lineList} className="ticket-list flex-1 overflow-auto px-2" aria-label="Позиции заказа">
         {order.items.length === 0 && (
           <li className="ticket-empty">
@@ -328,6 +363,28 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
         </div>
         {prepaid > 0 && !locked && <div className="flex justify-between text-sm"><span className="muted">Ранее оплачено</span><span>{formatUZS(prepaid)} · {due >= 0 ? `к доплате ${formatUZS(due)}` : `вернуть ${formatUZS(-due)}`}</span></div>}
         {order.number && order.items.length > 0 && <OrderAuthorship order={order} />}
+        {handoffs && order.type === 'delivery' && (
+          <section className="delivery-handoff" aria-label="Передача на кассу">
+            {handoffError && <p role="alert" className="field-error">{handoffError}</p>}
+            {handoff?.cancelled ? <p role="status">Доставка отменена.</p> : handoff?.accepted_at ? (
+              <p role="status" className="banner banner-success"><CheckCircle2 size={18} aria-hidden />
+                {handoff.accepted_by} принял доставку в {deliveryClock.format(new Date(handoff.accepted_at))}.
+              </p>
+            ) : handoff ? (
+              <p role="status" className="banner banner-warn">
+                {handoff.sent_from_here && now - Date.parse(handoff.sent_at) >= 90_000
+                  ? 'Касса ещё не приняла доставку. Свяжитесь с кассиром.'
+                  : 'Доставка на сервере. Касса ещё не приняла её.'}
+              </p>
+            ) : handoffQueued ? (
+              <p role="status" className="banner banner-warn">{handoffQueued.blocked
+                ? 'Доставка требует проверки. Откройте «Обмен с сервером» в настройках.'
+                : online ? 'Записано на этом устройстве. Передаём на кассу…' : 'Записано на этом устройстве. Уйдёт на кассу при появлении связи.'}</p>
+            ) : !locked && <button className="btn btn-lg" disabled={sending || sendingHandoff || !order.items.length} onClick={() => void handToTill()}>
+              <Truck size={20} aria-hidden />{sendingHandoff ? 'Сохраняем…' : 'Передать на кассу'}
+            </button>}
+          </section>
+        )}
         {!locked ? (
           <div className="ticket-actions" data-kitchen-first={kitchenFirst || undefined}>
             {hasKitchen && (

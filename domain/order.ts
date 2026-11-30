@@ -37,6 +37,7 @@ export type Order = {
   lastEditedAt?: string | null
   createdAt: string
   updatedAt: string
+  serverVersion?: number
   source?: 'pos' | 'legacy_rescue' | 'dev_test'
   dataQuality?: string[]
   /** «Счёт выдан» (пречек напечатан) — синхронизируется через сервер (0013); null — снять отметку */

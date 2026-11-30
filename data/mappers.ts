@@ -36,6 +36,7 @@ export function orderFromRow(r: Row): Order {
     lastEditedAt: r.last_edited_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
+    serverVersion: r.version == null ? undefined : n(r.version),
     source: r.source,
     dataQuality: r.data_quality ?? [],
     precheckAt: r.precheck_at ?? null,
@@ -100,7 +101,7 @@ export const tableFromRow = (r: Row): TableRow => ({
 
 /** Локальный заказ -> payload order.upsert (только серверные поля). */
 export function orderToPayload(o: Order, extra: Record<string, unknown> = {}) {
-  const { dirty: _d, updatedAt: _u, source: _s, reopenPaidAmount: _ra, reopenPaidMethod: _rm, reopenRefundShiftId: _rs, ...rest } = o
+  const { dirty: _d, updatedAt: _u, serverVersion: _v, source: _s, reopenPaidAmount: _ra, reopenPaidMethod: _rm, reopenRefundShiftId: _rs, ...rest } = o
   // precheckAt: undefined — не трогать на сервере; null — снять «Счёт выдан» (0013)
   return { ...rest, ...extra }
 }

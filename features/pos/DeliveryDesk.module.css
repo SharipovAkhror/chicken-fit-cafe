@@ -1,0 +1,29 @@
+.trigger.trigger[data-pending] {
+  background: color-mix(in srgb, var(--warning) 14%, var(--surface));
+  border-color: var(--warning);
+  color: var(--text);
+  font-weight: 750;
+}
+.trigger.trigger[data-late] {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 15%, var(--surface));
+}
+.inbox, .list, .entry { display: grid; gap: 10px; }
+.inbox { justify-items: start; }
+.inbox > * { max-width: 100%; }
+.list { width: 100%; list-style: none; padding: 0; margin: 0; }
+.entry {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  padding: 14px;
+  min-width: 0;
+}
+.entry p { margin: 0; overflow-wrap: anywhere; }
+.entryTop, .entryActions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+.entryActions { justify-content: flex-end; margin-top: 4px; }
+@media (max-width: 520px) {
+  .trigger:not([data-pending]) { padding-inline: 12px; }
+  .trigger:not([data-pending]) span { display: none; }
+  .trigger[data-pending] { padding-inline: 8px; }
+}

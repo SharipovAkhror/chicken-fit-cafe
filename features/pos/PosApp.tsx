@@ -12,6 +12,7 @@ import { TablesView } from './TablesView'
 import { OrderView } from './OrderView'
 import { ShiftConflictNotices, ShiftView } from './ShiftView'
 import { ReportsView } from './ReportsView'
+import { DeliveryDesk } from './DeliveryDesk'
 import { DebtsView } from './DebtsView'
 import { HistoryView } from './HistoryView'
 import { MenuAdminView } from './MenuAdminView'
@@ -153,6 +154,7 @@ function PosApp() {
           </div>
           <div className="page-head-actions">
             {!current && shiftChip}
+            {role !== 'kitchen' && <DeliveryDesk onOpenOrder={current ? undefined : setCurrent} />}
             <SyncBadge compact={narrowHeader} />
             <PosClock fullscreen />
           </div>

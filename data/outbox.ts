@@ -122,6 +122,8 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
           res.orderConflict = `Заказы изменились. Объединение не выполнено. Проверьте счёт${orderNumber}.`
         } else if (row.kind === 'order.cancel' && (ignored === 'stale_cancel' || ignored === 'refund_required')) {
           res.orderConflict = 'Заказ успели возобновить. Отмена отклонена. Откройте заказ и проверьте оплату.'
+        } else if (row.kind === 'order.upsert' && row.payload.deliveryHandoff === true) {
+          res.orderConflict = `Доставка${orderNumber} не передана. Заказ изменился на другой кассе. Откройте его заново.`
         } else if (row.kind === 'order.upsert' && ignored === 'reopen_shift_closed') {
           res.orderConflict = `Оплата заказа${orderNumber} не принята. Исходная смена закрыта. Сверьте расчёт.`
         } else if (row.kind === 'order.upsert' && ignored === 'payment_shift_closed') {
@@ -129,7 +131,9 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
         } else if (row.kind === 'shift.upsert' && ignored === 'shift_count_conflict') {
           res.orderConflict = 'По этой смене уже записана другая сумма наличных. Проверьте итог смены.'
         } else if (row.kind === 'shift.upsert' && ignored === 'shift_close_before_payment') {
-          res.orderConflict = 'Сервер оставил смену открытой. После времени закрытия поступила оплата. Обновите X-отчёт и пересчитайте наличные.'
+          res.orderConflict = 'refund_count' in rejection && Number(rejection.refund_count) > 0
+            ? 'Смена осталась открытой. После пересчёта записали возврат наличных. Обновите X-отчёт и пересчитайте кассу.'
+            : 'Сервер оставил смену открытой. После времени закрытия поступила оплата. Обновите X-отчёт и пересчитайте наличные.'
         } else if (row.kind === 'order.upsert' && row.payload.paymentStatus === 'paid' &&
                    (ignored === 'already_paid' || ignored === 'cancelled' || ignored === 'stale_payment')) {
           res.orderConflict = `Сервер отклонил повторную оплату заказа${orderNumber}. Сверьте сумму и способ оплаты.`

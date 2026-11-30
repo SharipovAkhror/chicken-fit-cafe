@@ -164,3 +164,15 @@
 .pos .weight-entry .pad-field[aria-pressed='true'] { background: color-mix(in srgb, var(--brand) 7%, var(--surface)); box-shadow: inset 0 0 0 1px var(--brand); }
 .pos .weight-entry .pad-field[aria-pressed='true'] .pad-label { color: var(--primary-ink); font-weight: 750; }
 .pos .weight-entry .numkey { min-height: 52px; }
+
+.pos .delivery-contact {
+  display: grid; grid-template-columns: 1.15fr 1fr; gap: 8px 10px;
+  padding: 12px; border-bottom: 1px solid var(--border); background: var(--surface-2);
+}
+.pos .delivery-contact > :first-child { grid-column: 1 / -1; }
+.pos .delivery-contact .field-label { display: grid; gap: 4px; margin: 0; min-width: 0; }
+.pos .delivery-contact .input { min-width: 0; width: 100%; }
+.pos .delivery-contact p { margin: 0; overflow-wrap: anywhere; }
+.pos .delivery-handoff:not(:empty) { display: grid; gap: 6px; }
+.pos .delivery-handoff .banner { margin: 0; font-size: 14px; }
+.pos .delivery-handoff .btn { color: var(--primary-ink); border-color: var(--brand); background: var(--selection); }

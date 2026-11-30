@@ -74,16 +74,35 @@ export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
     <div className="page hall">
       <div className="hall-main">
         <div className="hall-toolbar">
+          <div className="hall-actions" role="group" aria-label="Заказ вне зала">
+            <button className="btn btn-lg" onClick={() => onNew('takeaway')}><ShoppingBag size={22} aria-hidden />С собой</button>
+            <button className="btn btn-lg" onClick={() => onNew('delivery')}><Truck size={22} aria-hidden />Доставка</button>
+          </div>
           <div className="tables-summary" role="status" aria-label="Сводка по столам">
             <span data-state="free">Свободно <b>{counts.free}</b></span>
             <span data-state="busy">Занято <b>{counts.busy}</b></span>
             <span data-state="billed">Счёт выдан <b>{counts.billed}</b></span>
           </div>
-          <div className="hall-actions">
-            <button className="btn btn-lg" onClick={() => onNew('takeaway')}><ShoppingBag size={20} />С собой</button>
-            <button className="btn btn-lg" onClick={() => onNew('delivery')}><Truck size={20} />Доставка</button>
-          </div>
         </div>
+        {others.length > 0 && <section aria-label="С собой и доставка">
+          <h2 className="zone-title"><span>С собой и доставка</span><span className="zone-meta">{others.length} в работе</span></h2>
+          <div className="hall-orders">
+            {others.map((o) => {
+              const m = mins(o.createdAt)
+              return (
+                <button key={o.id} className="tcard" data-state={o.precheckAt ? 'billed' : 'busy'} onClick={() => onOpenOrder(o)} aria-label={`${o.type === 'delivery' ? 'Доставка' : 'С собой'} №${o.number}, ${formatUZS(o.total)} сум`}>
+                  <span className="tcard-top" style={{ paddingRight: 0 }}>
+                    <span className="tcard-num tcard-num-sm">{o.type === 'delivery' ? <Truck size={20} aria-hidden /> : <ShoppingBag size={20} aria-hidden />}№{o.number}</span>
+                    <span className="tchip" data-state="busy">{o.type === 'delivery' ? 'Доставка' : 'С собой'}</span>
+                  </span>
+                  <span className="tcard-total">{formatUZS(o.total)}<small> сум</small></span>
+                  <span className="tcard-preview">{preview([o])}</span>
+                  <span className="ttimer" data-tone={timerTone(m)}><Clock3 size={15} aria-hidden />{durationLabel(m)}</span>
+                </button>
+              )
+            })}
+          </div>
+        </section>}
         {zones.map((z) => {
           const zt = tables.filter((t) => t.zone === z)
           const zBusy = zt.filter((t) => busyIds.has(t.id)).length
@@ -152,32 +171,6 @@ export function TablesView({ orders, onOpenTable, onNew, onOpenOrder }: {
             </section>
           )
         })}
-        <section aria-label="С собой и доставка">
-          <h2 className="zone-title"><span>С собой и доставка</span>{others.length > 0 && <span className="zone-meta">{others.length} в работе</span>}</h2>
-          {others.length === 0 ? (
-            <div className="empty-card">
-              <span className="empty-ico"><ShoppingBag size={24} aria-hidden /></span>
-              <span>Нет заказов с собой или с доставкой</span>
-            </div>
-          ) : (
-            <div className="tgrid tgrid-wide">
-              {others.map((o) => {
-                const m = mins(o.createdAt)
-                return (
-                  <button key={o.id} className="tcard" data-state={o.precheckAt ? 'billed' : 'busy'} onClick={() => onOpenOrder(o)} aria-label={`${o.type === 'delivery' ? 'Доставка' : 'С собой'} №${o.number}, ${formatUZS(o.total)} сум`}>
-                    <span className="tcard-top" style={{ paddingRight: 0 }}>
-                      <span className="tcard-num tcard-num-sm">{o.type === 'delivery' ? <Truck size={20} aria-hidden /> : <ShoppingBag size={20} aria-hidden />}№{o.number}</span>
-                      <span className="tchip" data-state="busy">{o.type === 'delivery' ? 'Доставка' : 'С собой'}</span>
-                    </span>
-                    <span className="tcard-total">{formatUZS(o.total)}<small> сум</small></span>
-                    <span className="tcard-preview">{preview([o])}</span>
-                    <span className="ttimer" data-tone={timerTone(m)}><Clock3 size={15} aria-hidden />{durationLabel(m)}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </section>
       </div>
       <details className="hall-today" onToggle={(event) => setShowToday(event.currentTarget.open)}>
         <summary>Показатели дня <ChevronDown size={20} aria-hidden /></summary>

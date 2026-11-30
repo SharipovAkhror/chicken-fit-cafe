@@ -89,6 +89,7 @@ const signatures = {
   pos_logout: ['p_token'],
   pos_pull: ['p_token', 'p_since'],
   pos_apply_mutation: ['p_token', 'p_mutation_id', 'p_kind', 'p_payload'],
+  pos_delivery_accept: ['p_token', 'p_order_id', 'p_order_version'],
   pos_set_device_label: ['p_token', 'p_label'],
   pos_admin_staff: ['p_token'],
   pos_admin_set_pin: ['p_token', 'p_staff_id', 'p_new_pin'],

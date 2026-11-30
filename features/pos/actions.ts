@@ -43,7 +43,7 @@ async function stageOrder(db: LocalDb, o: Order, extra: Record<string, unknown> 
     throw new Error('Заказ уже изменён. Откройте его заново.')
   }
   const shiftId = o.shiftId ? await resolveShiftId(db, o.shiftId) : o.shiftId
-  const next: Order = { ...o, shiftId, number: stored?.number || o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false }
+  const next: Order = { ...o, shiftId, number: stored?.number || o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false, serverVersion: undefined }
   await db.orders.put(next)
   const payload = orderToPayload(next, extra)
   const paymentShiftId = next.paymentStatus === 'paid' && next.shiftId !== payload.shiftId ? next.shiftId ?? undefined : undefined

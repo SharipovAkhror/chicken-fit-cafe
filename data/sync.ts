@@ -8,7 +8,7 @@ import { ServerError } from './api'
 import { applyKitchenTickets } from './kitchen'
 import { categoryFromRow, menuFromRow, orderFromRow, shiftFromRow, tableFromRow } from './mappers'
 import { flushOutbox, mutationEntityIds } from './outbox'
-import { kvGet, kvSet, PULL_CURSOR_KEY, type LocalDb } from './local-db'
+import { deliveryInboxKey, kvGet, kvSet, PULL_CURSOR_KEY, type LocalDb } from './local-db'
 import { loadSession, saveSession } from './session'
 import { applyShiftAliases } from './shift-aliases'
 
@@ -28,12 +28,18 @@ export async function applyPull(db: LocalDb, data: Awaited<ReturnType<Api['pull'
   const kitchen = data.staff.role === 'kitchen'
   const updateKitchen = kitchen && (full || data.orders.length > 0)
   const updateTill = !kitchen && Boolean(data.orders.length || data.shifts.length || data.menu.length || data.categories.length || data.shift_aliases?.length)
-  if (!updateKitchen && !updateTill && !data.tables.length) return false
+  const updateDelivery = !kitchen && data.delivery_handoffs !== undefined
+  if (!updateKitchen && !updateTill && !updateDelivery && !data.tables.length) return false
 
   return db.transaction('rw', [db.orders, db.shifts, db.menu, db.categories, db.diningTables, db.outbox, db.kv], async () => {
     const outbox = await db.outbox.toArray()
     const pending = new Set(outbox.flatMap(mutationEntityIds))
     if (updateKitchen) await applyKitchenTickets(db, data.staff.id, data.orders, pending, full)
+    if (updateDelivery) {
+      const key = deliveryInboxKey(data.staff.id)
+      const previous = await kvGet(db, key)
+      if (JSON.stringify(previous) !== JSON.stringify(data.delivery_handoffs)) await kvSet(db, key, data.delivery_handoffs)
+    }
     let needsFullPull = false
     if (updateTill) {
       const recoveredAlias = data.shift_aliases?.length ? await applyShiftAliases(db, data.shift_aliases) : false

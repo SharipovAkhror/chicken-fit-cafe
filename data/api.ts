@@ -8,12 +8,25 @@ export type StaffRole = 'cashier' | 'kitchen' | 'admin'
 export type Staff = { id: string; name: string; role: StaffRole }
 export type LoginResult = { token: string; expires_at: string; staff: Staff } | { error: 'invalid_pin' | 'too_many_attempts' }
 export type ShiftAliasRow = { id: string; canonical_shift_id: string; has_close_attempt?: boolean }
+export type DeliveryHandoff = {
+  order_id: string
+  number: string
+  sent_at: string
+  sent_by: string
+  sent_from_here: boolean
+  accepted_at: string | null
+  accepted_by: string | null
+  cancelled: boolean
+  order_version: number
+  total: number
+}
 export type PullResult = {
   server_time: string
   staff: Staff
   orders: Record<string, unknown>[]
   shifts: Record<string, unknown>[]
   shift_aliases?: ShiftAliasRow[]
+  delivery_handoffs?: DeliveryHandoff[]
   menu: Record<string, unknown>[]
   categories: Record<string, unknown>[]
   tables: Record<string, unknown>[]

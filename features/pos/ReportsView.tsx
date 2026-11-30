@@ -1,18 +1,21 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { ArrowDownToLine, Banknote, CalendarDays, ChartNoAxesCombined, CircleAlert, CreditCard, ReceiptText, RefreshCw, ShoppingBag, Truck, Utensils } from 'lucide-react'
 import { formatUZS } from '@/domain/money'
-import { businessDate } from '@/domain/order'
+import { businessDate, TYPE_LABEL, type OrderType } from '@/domain/order'
 import { useRuntime, api, useSyncState } from '@/features/app/runtime'
 import { rpc } from '@/data/api'
 import styles from './ReportsView.module.css'
 
 type Sales = {
+  as_of?: string
   totals: { orders: number; revenue: number; cash: number; click: number; discounts: number; cancelled: number; unpaid_open: number; delivery?: number; other_payment?: number; unallocated?: number }
-  by_day: Array<{ day: string; orders: number; revenue: number; cash: number | null; click: number | null; legacy_orders: number }>
+  by_day: Array<{ day: string; orders: number; revenue: number; cash: number | null; click: number | null; other_payment?: number; legacy_orders: number }>
   by_item: Array<{ id?: string; name: string; qty: number; portion_qty?: number; weight_kg?: number; net: number }>
   by_cashier: Array<{ cashier: string; orders: number; revenue: number }>
-  quality: { flagged_orders: number; earliest_any_day: string | null; paid_date_inferred?: number; unallocated_orders?: number; mixed_tender_reopens?: number }
+  by_channel?: Array<{ order_type: OrderType; orders: number; revenue: number }>
+  quality: { flagged_orders: number; earliest_any_day: string | null; paid_date_inferred?: number; unallocated_orders?: number; mixed_tender_reopens?: number; inconsistent_item_orders?: number; reopened_orders?: number }
 }
 type Operations = {
   recorded_lines: number
@@ -33,6 +36,23 @@ const today = () => businessDate(new Date().toISOString())
 const moveDays = (d: string, days: number) => new Date(Date.parse(d) + days * 86400_000).toISOString().slice(0, 10)
 const quantity = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 })
 const receivedTime = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Asia/Samarkand', hour: '2-digit', minute: '2-digit' })
+const reportDay = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'short' })
+const reportDate = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' })
+const channelIcons = { dine_in: Utensils, takeaway: ShoppingBag, delivery: Truck }
+const fmtDay = (day: string) => reportDay.format(new Date(day + 'T00:00:00Z'))
+
+function downloadSales(data: Sales, from: string, to: string) {
+  const csv = [
+    'Дата оплаты;Чеки;Выручка (сум);Наличные (сум);Click / Payme (сум);Другой способ или не записан (сум)',
+    ...data.by_day.map((d) => [d.day, d.orders, d.revenue, d.cash ?? '', d.click ?? '', d.other_payment ?? ''].join(';')),
+  ].join('\r\n')
+  const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `chicken-fit-sales-${from}-${to}.csv`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 function itemQuantity(item: Sales['by_item'][number]) {
   if (item.weight_kg == null && item.portion_qty == null) return quantity.format(item.qty)
@@ -76,23 +96,37 @@ export function ReportsView() {
   const ranked = data?.by_item.filter((i) => rank === 'revenue' || byRank.value(i) > 0)
     .toSorted((a, b) => byRank.value(b) - byRank.value(a) || a.name.localeCompare(b.name, 'ru')) ?? []
   const peakDay = Math.max(1, ...(data?.by_day.map((day) => day.revenue) ?? []))
+  const reportAt = data?.as_of && Number.isFinite(Date.parse(data.as_of)) ? Date.parse(data.as_of) : current?.at
+  const nowDay = today()
+  const presets = [
+    ['Сегодня', nowDay, nowDay],
+    ['Вчера', moveDays(nowDay, -1), moveDays(nowDay, -1)],
+    ['7 дней', moveDays(nowDay, -6), nowDay],
+    ['Месяц', nowDay.slice(0, 8) + '01', nowDay],
+  ] as const
   return (
-    <div className="page grid gap-4">
+    <div className={`page ${styles.report}`}>
       <section className={`panel ${styles.controls}`}>
-        <div className={styles.scope} role="group" aria-label="Вид отчёта">
-          <button className="btn" aria-pressed={tab === 'sales'} onClick={() => setTab('sales')}>Продажи</button>
-          <button className="btn" aria-pressed={tab === 'operations'} onClick={() => setTab('operations')}>Действия кассы</button>
+        <div className={styles.controlTop}>
+          <div className={styles.periodTitle}><CalendarDays size={20} aria-hidden /><span>
+            {valid ? from === to ? reportDate.format(new Date(from + 'T00:00:00Z')) : `${fmtDay(from)} — ${reportDate.format(new Date(to + 'T00:00:00Z'))}` : 'Выберите период'}
+          </span></div>
+          <div className={styles.scope} role="group" aria-label="Вид отчёта">
+            <button className="btn" aria-pressed={tab === 'sales'} onClick={() => setTab('sales')}>Продажи</button>
+            <button className="btn" aria-pressed={tab === 'operations'} onClick={() => setTab('operations')}>Действия кассы</button>
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2 items-end">
-          <label className="grid gap-1">С даты<input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
-          <label className="grid gap-1">По дату<input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} /></label>
-          <button className="btn" disabled={!online || !valid} onClick={() => setReload((v) => v + 1)}>Обновить</button>
-        </div>
-        <div className={styles.shortcuts} role="group" aria-label="Период">
-          <button className="btn" onClick={() => preset(today(), today())}>Сегодня</button>
-          <button className="btn" onClick={() => preset(moveDays(today(), -1), moveDays(today(), -1))}>Вчера</button>
-          <button className="btn" onClick={() => preset(moveDays(today(), -6), today())}>7 дней</button>
-          <button className="btn" onClick={() => preset(today().slice(0, 8) + '01', today())}>Месяц</button>
+        <div className={styles.controlTop}>
+          <div className={styles.shortcuts} role="group" aria-label="Период">
+            {presets.map(([label, start, end], index) => <button key={label} className="btn"
+              aria-pressed={from === start && to === end && presets.findIndex(([, a, b]) => a === start && b === end) === index}
+              onClick={() => preset(start, end)}>{label}</button>)}
+          </div>
+          <div className={styles.range}>
+            <label className="field-label">С даты<input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+            <label className="field-label">По дату<input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+            <button className="btn" disabled={!online || !valid} onClick={() => setReload((v) => v + 1)}><RefreshCw size={16} aria-hidden />Обновить</button>
+          </div>
         </div>
       </section>
       {process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1' && <p className="muted">Тестовые операции этой кассы.</p>}
@@ -103,37 +137,46 @@ export function ReportsView() {
       </p>}
       {online && valid && !current && <p role="status" className="muted">Загружаем отчёт…</p>}
       {current?.error && <p role="alert" className="banner banner-danger">Отчёт не загрузился. Нажмите «Обновить».</p>}
-      {current?.at && <p className="muted">Данные получены с сервера в {receivedTime.format(current.at)} по Самарканду.</p>}
+      {reportAt && <p className={styles.timestamp}>Обновлено в {receivedTime.format(reportAt)} по Самарканду.</p>}
       {data && <>
-        {data.quality.earliest_any_day && from < data.quality.earliest_any_day && (
-          <p className="banner banner-warn">Серверная история начинается {data.quality.earliest_any_day}.</p>
-        )}
-        {data.quality.flagged_orders > 0 && <p className="banner banner-warn">В период входят восстановленные записи с неполными данными: {data.quality.flagged_orders}.</p>}
-        {!!data.quality.paid_date_inferred && <p className="banner banner-warn">Дата оплаты восстановлена по дате заказа: {data.quality.paid_date_inferred}.</p>}
-        {!!data.quality.mixed_tender_reopens && <p className="banner banner-warn">У {data.quality.mixed_tender_reopens} старых заказов способ оплаты меняли. Сверьте суммы наличных и Click / Payme с чеками.</p>}
-        {!!data.quality.unallocated_orders && (
-          <p className="banner banner-warn">{formatUZS(data.totals.unallocated ?? 0)} сум входят в выручку. Детализация блюд отсутствует у {data.quality.unallocated_orders} заказов.</p>
-        )}
-        <div className={styles.metrics}>
-          {([['Выручка', data.totals.revenue], ['Наличные', data.totals.cash], ['Click / Payme', data.totals.click],
-            ['Скидки', data.totals.discounts], ['Доставка', data.totals.delivery], ['Способ не записан', data.totals.other_payment]] as const)
-            .filter(([, amount]) => amount != null).map(([label, amount]) => (
-              <div key={label} className="panel p-3"><div className="muted">{label}</div><div className="text-2xl font-bold tabular-nums">{formatUZS(amount!)}</div></div>
-            ))}
-          <div className="panel p-3"><div className="muted">Оплачено заказов</div><div className="text-2xl font-bold">{data.totals.orders}</div>
-            <p className="muted">Отменено {data.totals.cancelled} · открыто {data.totals.unpaid_open}</p></div>
-          <div className="panel p-3"><div className="muted">Средний чек</div><div className="text-2xl font-bold tabular-nums">{data.totals.orders > 0 ? formatUZS(Math.round(data.totals.revenue / data.totals.orders)) : '—'}</div></div>
+        <div className={styles.overview}>
+          <div className={`panel ${styles.revenueHero}`}>
+            <div className={styles.metricLabel}><ChartNoAxesCombined size={20} aria-hidden /><span>Выручка</span></div>
+            <strong className="tabular-nums">{formatUZS(data.totals.revenue)}</strong>
+            <div>сум по оплаченным заказам</div>
+            <small>По дате последней оплаты. Движения денег и долги учитываются отдельно.</small>
+          </div>
+          <div className={styles.overviewMetrics}>
+            <div className={`panel ${styles.metric}`}><div className={styles.metricLabel}><ReceiptText size={18} aria-hidden />Оплачено заказов</div><strong>{data.totals.orders}</strong></div>
+            <div className={`panel ${styles.metric}`}><div className={styles.metricLabel}>Средний чек</div><strong className="tabular-nums">{data.totals.orders > 0 ? formatUZS(Math.round(data.totals.revenue / data.totals.orders)) : '—'}</strong></div>
+            <div className={`panel ${styles.metric}`}><div className={styles.metricLabel}>Скидки</div><strong className="tabular-nums">{formatUZS(data.totals.discounts)}</strong></div>
+            <div className={`panel ${styles.metric}`}><div className={styles.metricLabel}>По дате заказа в системе</div><p>Отменено и объединено <b>{data.totals.cancelled}</b><br />Открыто <b>{data.totals.unpaid_open}</b></p></div>
+          </div>
         </div>
+        <ReportQuality data={data} from={from} />
+        <div className={styles.detailGrid}><PaymentBreakdown data={data} /><ChannelBreakdown data={data} /></div>
         <RevenueBreakdown data={data} />
         {data.by_day.length === 0 ? <p className="muted">За выбранный период нет оплаченных заказов.</p> : (
-          <section className="panel p-4 overflow-auto">
-            <h2 className="font-bold mb-1">По дням</h2>
-            <p className="muted mb-2">Даты оплаты по Самарканду. Суммы в сумах.</p>
+          <section className={`panel ${styles.trend}`}>
+            <div className={styles.controlTop}>
+              <div><h2 className={styles.sectionTitle}>Выручка по дням</h2><div className="muted">Дата оплаты по Самарканду · сум</div></div>
+              <button className="btn" onClick={() => downloadSales(data, from, to)}><ArrowDownToLine size={18} aria-hidden />Скачать CSV</button>
+            </div>
+            {data.by_day.length > 1 && data.by_day.length <= 31 && (
+              <div className={styles.trendBars} role="img" aria-label="Выручка по дням. Точные суммы приведены в таблице ниже.">
+                {data.by_day.map((d) => <div key={d.day} className={styles.trendPoint} title={`${fmtDay(d.day)} · ${formatUZS(d.revenue)} сум`}>
+                  <span style={{ height: `${100 * d.revenue / peakDay}%` }} />
+                  {(data.by_day.length <= 7 || d === data.by_day[0] || d === data.by_day.at(-1)) && <small>{fmtDay(d.day)}</small>}
+                </div>)}
+              </div>
+            )}
+            <div className={styles.tableScroll}>
             <table className="data"><thead><tr><th>Дата</th><th className="num">Чеки</th><th className="num">Выручка</th><th className="num">Наличные</th><th className="num">Click / Payme</th></tr></thead>
               <tbody>{data.by_day.map((d) => <tr key={d.day}><td>{d.day}</td><td className="num">{d.orders}</td>
-                <td className={`num ${styles.revenue}`}>{formatUZS(d.revenue)}<span className={styles.bar} style={{ width: `${100 * d.revenue / peakDay}%` }} aria-hidden /></td>
-                <td className="num">{formatUZS(d.cash ?? 0)}</td><td className="num">{formatUZS(d.click ?? 0)}</td></tr>)}</tbody>
+                <td className="num font-bold">{formatUZS(d.revenue)}</td>
+                <td className="num">{d.cash == null ? '—' : formatUZS(d.cash)}</td><td className="num">{d.click == null ? '—' : formatUZS(d.click)}</td></tr>)}</tbody>
             </table>
+            </div>
           </section>
         )}
         {(data.by_item.length > 0 || data.by_cashier.length > 0) && <div className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))' }}>
@@ -148,7 +191,7 @@ export function ReportsView() {
               </table>
             )}
           </section>}
-          {data.by_cashier.length > 0 && <section className="panel p-3 overflow-auto">
+          {data.by_cashier.length > 0 && <section className="panel p-4 overflow-auto">
             <h2 className="font-bold mb-2">По кассирам</h2>
             <table className="data"><thead><tr><th>Кассир заказа</th><th className="num">Чеки</th><th className="num">Выручка</th></tr></thead>
               <tbody>{data.by_cashier.map((c) => <tr key={c.cashier}><td>{c.cashier}</td><td className="num">{c.orders}</td><td className="num">{formatUZS(c.revenue)}</td></tr>)}</tbody>
@@ -159,6 +202,60 @@ export function ReportsView() {
       {current?.operations && <ServicePatterns data={current.operations} />}
     </div>
   )
+}
+
+function ReportQuality({ data, from }: { data: Sales; from: string }) {
+  const q = data.quality
+  const daily = data.by_day.reduce((sum, day) => sum + day.revenue, 0)
+  const notices = [
+    q.earliest_any_day && from < q.earliest_any_day && `Серверная история начинается ${q.earliest_any_day}.`,
+    q.flagged_orders > 0 && `У восстановленных чеков есть замечания · ${q.flagged_orders}.`,
+    !!q.paid_date_inferred && `Дата оплаты восстановлена по дате заказа · ${q.paid_date_inferred}.`,
+    !!q.mixed_tender_reopens && `Суммы наличных и Click / Payme требуют сверки с чеками · у ${q.mixed_tender_reopens} старых заказов менялся способ оплаты.`,
+    !!q.reopened_orders && `Возобновляли ${q.reopened_orders} оплаченных заказов. Дата и сумма в прошлых отчётах могли измениться.`,
+    !!q.unallocated_orders && `${formatUZS(data.totals.unallocated ?? 0)} сум включены в выручку без распределения по блюдам · ${q.unallocated_orders} заказов.`,
+    !!q.inconsistent_item_orders && `Детализация ${q.inconsistent_item_orders} заказов требует сверки с чеками.`,
+    daily !== data.totals.revenue && `Сумма по дням отличается от итога на ${formatUZS(Math.abs(daily - data.totals.revenue))} сум.`,
+  ].filter(Boolean)
+  return notices.length > 0 && <section className={`panel ${styles.quality}`} aria-label="Данные к сверке">
+    <h2 className={styles.sectionTitle}><CircleAlert size={20} aria-hidden />Данные к сверке</h2>
+    <ul>{notices.map((note) => typeof note === 'string' && <li key={note}>{note}</li>)}</ul>
+  </section>
+}
+
+function PaymentBreakdown({ data }: { data: Sales }) {
+  const { cash, click, other_payment, revenue } = data.totals
+  const difference = revenue - cash - click - (other_payment ?? 0)
+  return <section className={`${styles.detail} ${styles.surface}`} aria-label="Способы оплаты">
+    <h2 className={styles.sectionTitle}>Способы оплаты</h2>
+    <div className={styles.splitBar} aria-hidden>
+      {([['cash', cash], ['click', click], ['other', other_payment ?? 0]] as const).map(([id, value]) => value > 0 &&
+        <span key={id} data-method={id} style={{ flexGrow: value }} />)}
+    </div>
+    <div className={styles.paymentList}>
+      <div className={`panel ${styles.paymentRow}`}><div><Banknote size={18} aria-hidden /><span>Наличные</span></div><strong className="tabular-nums">{formatUZS(cash)}</strong></div>
+      <div className={`panel ${styles.paymentRow}`}><div><CreditCard size={18} aria-hidden /><span>Click / Payme</span></div><strong className="tabular-nums">{formatUZS(click)}</strong></div>
+      {!!other_payment && <div className={styles.paymentRow}><span>Другой способ или не записан</span><strong>{formatUZS(other_payment)}</strong></div>}
+    </div>
+    {difference !== 0 && <p role="alert" className="banner banner-warn">Разница с итоговой выручкой · {formatUZS(difference)} сум.</p>}
+  </section>
+}
+
+function ChannelBreakdown({ data }: { data: Sales }) {
+  if (!data.by_channel?.length) return null
+  return <section className={`panel ${styles.detail}`}>
+    <h2 className={styles.sectionTitle}>Каналы продаж</h2>
+    <div className={styles.channelList}>
+      {data.by_channel.map((row) => {
+        const Icon = channelIcons[row.order_type]
+        return <div key={row.order_type} className={styles.channelRow}>
+          <div className={styles.channelIcon}><Icon size={20} aria-hidden /></div>
+          <div><strong>{TYPE_LABEL[row.order_type]}</strong><small>{row.orders} чеков</small></div>
+          <strong>{formatUZS(row.revenue)} сум</strong>
+        </div>
+      })}
+    </div>
+  </section>
 }
 
 function RevenueBreakdown({ data }: { data: Sales }) {

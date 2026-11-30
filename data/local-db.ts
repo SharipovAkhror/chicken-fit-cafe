@@ -102,6 +102,8 @@ export function getDb(): LocalDb {
   return _db
 }
 
+export const deliveryInboxKey = (staffId: string) => `delivery-inbox:${staffId}`
+
 export async function kvGet<T>(db: LocalDb, key: string): Promise<T | undefined> {
   return (await db.kv.get(key))?.value as T | undefined
 }
