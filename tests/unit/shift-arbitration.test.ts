@@ -88,7 +88,7 @@ it('rebinds orders after a duplicate opening ACK and keeps the queued order and 
   // Dismissing the banner seen by another tab must leave a later close visible.
   await dismissShiftAliasNotice(db, id, alias)
   expect(await listShiftAliasNotices(db)).toEqual([{
-    id, alias: { canonicalId: canonical.id, opening: { dismissed: true }, closing: { dismissed: false } },
+    id, alias: { canonicalId: canonical.id, opening: { dismissed: true }, closing: { dismissed: false, cash: 30_000 } },
   }])
   expect(await db.shifts.get(canonical.id)).toEqual(canonical)
   expect(await db.outbox.count()).toBe(0)
