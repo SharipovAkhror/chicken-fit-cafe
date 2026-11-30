@@ -7,7 +7,7 @@ const nextConfig = {
     async rewrites() {
       return ['rest/v1/rpc', 'storage/v1'].map((path) => ({
         source: `/${path}/:resource*`,
-        destination: `http://127.0.0.1:3101/${path}/:resource*`,
+        destination: `http://127.0.0.1:${process.env.CHICKENFIT_PREVIEW_RPC_PORT ?? '3101'}/${path}/:resource*`,
       }))
     },
   } : {}),

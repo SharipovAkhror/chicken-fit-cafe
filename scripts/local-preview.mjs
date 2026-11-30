@@ -7,12 +7,16 @@ import { Client, Pool } from 'pg'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const host = '127.0.0.1'
-const ui = `http://${host}:3100`
-const rpcOrigin = `http://${host}:3101`
+const isolated = process.argv.includes('--isolated')
+const uiPort = isolated ? 3110 : 3100
+const rpcPort = isolated ? 3111 : 3101
+const ui = `http://${host}:${uiPort}`
+const rpcOrigin = `http://${host}:${rpcPort}`
+const database = isolated ? 'cf_preview_isolated' : 'cf_preview'
 const home = join(process.env.LOCALAPPDATA ?? '', 'ChickenFitPreview')
 const password = (await readFile(join(home, 'postgres-password.txt'), 'utf8')).trim()
 const connection = { host, port: 55432, user: 'postgres', password, connectionTimeoutMillis: 2000 }
-const photoDir = join(home, 'photos')
+const photoDir = join(home, isolated ? 'photos-isolated' : 'photos')
 await mkdir(photoDir, { recursive: true })
 
 let setup = new Client({ ...connection, database: 'postgres' })
@@ -26,12 +30,12 @@ try {
   setup = new Client({ ...connection, database: 'postgres' })
   await setup.connect()
 }
-if (!(await setup.query("select 1 from pg_database where datname = 'cf_preview'")).rowCount) {
-  await setup.query("create database cf_preview template template0 locale_provider icu icu_locale 'ru-RU'")
+if (!(await setup.query('select 1 from pg_database where datname = $1', [database])).rowCount) {
+  await setup.query(`create database ${database} template template0 locale_provider icu icu_locale 'ru-RU'`)
 }
 await setup.end()
 
-const pool = new Pool({ ...connection, database: 'cf_preview', max: 5 })
+const pool = new Pool({ ...connection, database, max: 5 })
 const init = await pool.connect()
 try {
   await init.query('create schema if not exists local_preview')
@@ -129,7 +133,7 @@ function send(res, status, value) {
 const asset = /^items\/[0-9a-f-]{36}(-t)?\.(webp|jpg)$/
 const server = createServer(async (req, res) => {
   const origin = req.headers.origin
-  if (req.headers.host !== `${host}:3101` || (origin && origin !== ui && origin !== 'http://localhost:3100')) {
+  if (req.headers.host !== `${host}:${rpcPort}` || (origin && origin !== ui && origin !== `http://localhost:${uiPort}`)) {
     return send(res, 403, { message: 'preview_origin' })
   }
   if (origin) res.setHeader('Access-Control-Allow-Origin', origin)
@@ -182,11 +186,12 @@ const server = createServer(async (req, res) => {
   }
 })
 
-await new Promise((resolve, reject) => server.listen(3101, host, resolve).once('error', reject))
+await new Promise((resolve, reject) => server.listen(rpcPort, host, resolve).once('error', reject))
 const nextCli = join(root, 'node_modules', 'next', 'dist', 'bin', 'next')
 const revision = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).stdout?.trim()
 const childOptions = { cwd: root, stdio: 'inherit', windowsHide: true, env: {
   ...process.env, CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_TELEMETRY_DISABLED: '1',
+  CHICKENFIT_PREVIEW_RPC_PORT: String(rpcPort),
   NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION: revision || '',
   NEXT_PUBLIC_SUPABASE_URL: rpcOrigin, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_local_preview',
 } }
@@ -197,7 +202,7 @@ if (built !== 0) {
   await pool.end()
   process.exit(built ?? 1)
 }
-const next = spawn(process.execPath, [nextCli, 'start', '--hostname', host, '-p', '3100'], childOptions)
+const next = spawn(process.execPath, [nextCli, 'start', '--hostname', host, '-p', String(uiPort)], childOptions)
 console.log(`Касса: ${ui}/pos · Кухня: ${ui}/kds`)
 const stop = async () => { next.kill(); server.close(); await pool.end() }
 process.on('SIGINT', () => { void stop() })
