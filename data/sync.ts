@@ -10,6 +10,7 @@ import { categoryFromRow, menuFromRow, orderFromRow, shiftFromRow, tableFromRow 
 import { flushOutbox, mutationEntityIds } from './outbox'
 import { kvGet, kvSet, PULL_CURSOR_KEY, type LocalDb } from './local-db'
 import { loadSession, saveSession } from './session'
+import { applyShiftAliases } from './shift-aliases'
 
 export type SyncState = {
   configured: boolean
@@ -23,17 +24,21 @@ export type SyncState = {
   sessionExpired: boolean
 }
 
-export async function applyPull(db: LocalDb, data: Awaited<ReturnType<Api['pull']>>, full = false): Promise<void> {
+export async function applyPull(db: LocalDb, data: Awaited<ReturnType<Api['pull']>>, full = false): Promise<boolean> {
   const kitchen = data.staff.role === 'kitchen'
   const updateKitchen = kitchen && (full || data.orders.length > 0)
-  const updateTill = !kitchen && Boolean(data.orders.length || data.shifts.length || data.menu.length || data.categories.length)
-  if (!updateKitchen && !updateTill && !data.tables.length) return
+  const updateTill = !kitchen && Boolean(data.orders.length || data.shifts.length || data.menu.length || data.categories.length || data.shift_aliases?.length)
+  if (!updateKitchen && !updateTill && !data.tables.length) return false
 
-  await db.transaction('rw', [db.orders, db.shifts, db.menu, db.categories, db.diningTables, db.outbox, db.kv], async () => {
+  return db.transaction('rw', [db.orders, db.shifts, db.menu, db.categories, db.diningTables, db.outbox, db.kv], async () => {
     const outbox = await db.outbox.toArray()
     const pending = new Set(outbox.flatMap(mutationEntityIds))
     if (updateKitchen) await applyKitchenTickets(db, data.staff.id, data.orders, pending, full)
+    let needsFullPull = false
     if (updateTill) {
+      const recoveredAlias = data.shift_aliases?.length ? await applyShiftAliases(db, data.shift_aliases) : false
+      needsFullPull = recoveredAlias && !full
+      if (needsFullPull) await db.kv.delete(PULL_CURSOR_KEY)
       const orders = data.orders.filter((row) => !pending.has(String(row.id))).map(orderFromRow)
       if (orders.length) {
         const stored = await db.orders.bulkGet(orders.map((order) => order.id))
@@ -65,6 +70,7 @@ export async function applyPull(db: LocalDb, data: Awaited<ReturnType<Api['pull'
       if (stored.size) await db.diningTables.bulkDelete([...stored.keys()])
       if (changed.length) await db.diningTables.bulkPut(changed)
     }
+    return needsFullPull
   })
 }
 
@@ -196,9 +202,10 @@ export class SyncEngine {
       const since = !fr.needsFullPull && cursor?.scope === scope ? cursor.at : null
       const data = await this.api.pull(session.token, since)
       if ((await loadSession(this.db))?.token !== session.token) return
-      await applyPull(this.db, data, since === null)
+      const needsFullPull = await applyPull(this.db, data, since === null)
       // запас 5 с на расхождение часов/транзакций; дубли при pull безвредны
-      await kvSet(this.db, PULL_CURSOR_KEY, { scope, at: new Date(new Date(data.server_time).getTime() - 5000).toISOString() })
+      if (needsFullPull) this.again = true
+      else await kvSet(this.db, PULL_CURSOR_KEY, { scope, at: new Date(new Date(data.server_time).getTime() - 5000).toISOString() })
       this.set({ online: true, lastSyncAt: new Date().toISOString(), lastError: fr.stoppedBy === 'network' ? 'Нет связи с сервером' : null, sessionExpired: false })
     } catch (e) {
       const err = e as ServerError

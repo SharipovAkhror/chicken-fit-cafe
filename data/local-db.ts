@@ -45,6 +45,8 @@ export type OutboxRow = {
   kind: MutationKind
   entityId: string
   payload: Record<string, unknown>
+  /** The till's selected payment shift. The queued payload can still name the original shift. */
+  paymentShiftId?: string
   createdAt: string
   attempts: number
   nextAttemptAt: number

@@ -45,7 +45,9 @@ async function stageOrder(db: LocalDb, o: Order, extra: Record<string, unknown> 
   const shiftId = o.shiftId ? await resolveShiftId(db, o.shiftId) : o.shiftId
   const next: Order = { ...o, shiftId, number: stored?.number || o.number || (await nextOrderNumber(db)), updatedAt: new Date().toISOString(), dirty: false }
   await db.orders.put(next)
-  await enqueue(db, 'order.upsert', next.id, orderToPayload(next, extra))
+  const payload = orderToPayload(next, extra)
+  const paymentShiftId = next.paymentStatus === 'paid' && next.shiftId !== payload.shiftId ? next.shiftId ?? undefined : undefined
+  await enqueue(db, 'order.upsert', next.id, payload, undefined, undefined, paymentShiftId)
   return next
 }
 

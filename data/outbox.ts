@@ -16,10 +16,12 @@ export async function enqueue(
   payload: Record<string, unknown>,
   mutationId: string = uuidv4(),
   createdAt: string = new Date().toISOString(),
+  paymentShiftId?: string,
 ): Promise<boolean> {
   const exists = await db.outbox.where('mutationId').equals(mutationId).count()
   if (exists) return false
-  await db.outbox.add({ mutationId, kind, entityId, payload, createdAt, attempts: 0, nextAttemptAt: 0 })
+  await db.outbox.add({ mutationId, kind, entityId, payload, createdAt, attempts: 0, nextAttemptAt: 0,
+    ...(paymentShiftId ? { paymentShiftId } : {}) })
   return true
 }
 
@@ -65,8 +67,14 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
     }
     // FIFO в пределах сущности: если ранняя мутация заблокирована/ждёт — поздние по той же сущности ждут тоже
     const shiftId = row.payload.shiftId
+    let paymentShiftId = row.paymentShiftId
+    if (!paymentShiftId && blockedOpenings.size && row.kind === 'order.upsert' &&
+        row.payload.paymentStatus === 'paid' && typeof row.payload.paidAt === 'string') {
+      const local = await db.orders.get(row.entityId)
+      if (local?.paymentStatus === 'paid' && local.paidAt === row.payload.paidAt) paymentShiftId = local.shiftId ?? undefined
+    }
     const waitingForOpening = (row.kind === 'order.upsert' || row.kind === 'order.merge') &&
-      typeof shiftId === 'string' && blockedOpenings.has(shiftId)
+      ((typeof shiftId === 'string' && blockedOpenings.has(shiftId)) || (!!paymentShiftId && blockedOpenings.has(paymentShiftId)))
     if (row.blocked || row.nextAttemptAt > now() || waitingForOpening || entities.some((entity) => blockedEntities.has(entity))) {
       for (const entity of entities) blockedEntities.add(entity)
       if (opening) blockedOpenings.add(row.entityId)

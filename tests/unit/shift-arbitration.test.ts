@@ -4,9 +4,9 @@ import { kvGet, kvSet, LocalDb, PULL_CURSOR_KEY } from '@/data/local-db'
 import { enqueue, flushOutbox } from '@/data/outbox'
 import { saveSession } from '@/data/session'
 import { dismissShiftAliasNotice, getShiftAlias, listShiftAliasNotices } from '@/data/shift-aliases'
-import { SyncEngine } from '@/data/sync'
+import { applyPull, SyncEngine } from '@/data/sync'
 import type { Shift } from '@/domain/order'
-import { closeShift, newOrder, saveDraftLocal, saveOrder } from '@/features/pos/actions'
+import { closeShift, newOrder, pay, saveDraftLocal, saveOrder } from '@/features/pos/actions'
 
 vi.mock('@/features/app/runtime', () => ({ getEngine: () => ({ kick() {} }) }))
 
@@ -29,6 +29,7 @@ function openStore() {
 }
 
 afterEach(async () => {
+  vi.useRealTimers()
   await Promise.all(stores.splice(0).map((db) => db.delete()))
 })
 
@@ -185,3 +186,117 @@ it('rolls back local reconciliation if storage fails and can apply the same ACK 
   expect(await db.shifts.get(loser.id)).toBeUndefined()
   expect(await db.outbox.count()).toBe(0)
 })
+
+it('recovers a ghost after an old client consumed the ACK and ignores unrelated aliases', async () => {
+  const db = openStore()
+  const draft = { ...newOrder({ type: 'takeaway', cashierName: loser.cashierName, deviceId: 'B', shiftId: loser.id }), dirty: true }
+  await db.shifts.add({ ...loser, status: 'closed', notes: closing.notes, closedAt, countedCash: closing.countedCash })
+  await db.orders.add(draft)
+  const pull = {
+    staff: { id: 'cash', name: 'Касса', role: 'cashier' as const }, server_time: closedAt,
+    shifts: [{ id: canonical.id, status: 'open', opened_at: at, cashier_name: canonical.cashierName, initial_cash: canonical.initialCash }],
+    orders: [], menu: [], categories: [], tables: [],
+    shift_aliases: [
+      { id: loser.id, canonical_shift_id: canonical.id, has_close_attempt: true },
+      { id: 'other-till-shift', canonical_shift_id: canonical.id, has_close_attempt: true },
+    ],
+  }
+  await applyPull(db, pull, true)
+  expect(await db.orders.get(draft.id)).toEqual({ ...draft, shiftId: canonical.id })
+  expect(await db.shifts.get(loser.id)).toBeUndefined()
+  expect(await db.shifts.get(canonical.id)).toMatchObject({ initialCash: canonical.initialCash, status: 'open' })
+  const [{ id, alias }] = await listShiftAliasNotices(db)
+  expect(id).toBe(loser.id)
+  expect(alias).toMatchObject({ canonicalId: canonical.id, opening: { dismissed: false }, closing: { dismissed: false } })
+  expect(await getShiftAlias(db, 'other-till-shift')).toBeUndefined()
+
+  await dismissShiftAliasNotice(db, id, alias)
+  await applyPull(db, pull)
+  expect(await listShiftAliasNotices(db)).toEqual([])
+})
+
+it('preserves the local closing count and queue when a pull only confirms the opening alias', async () => {
+  const db = openStore()
+  await db.shifts.add({ ...loser, status: 'closed', closedAt, notes: closing.notes, countedCash: closing.countedCash })
+  await enqueue(db, 'shift.upsert', loser.id, closing, 'close-id')
+  const pull = {
+    staff: { id: 'cash', name: 'Касса', role: 'cashier' as const }, server_time: closedAt,
+    shifts: [], orders: [], menu: [], categories: [], tables: [],
+    shift_aliases: [{ id: loser.id, canonical_shift_id: canonical.id }],
+  }
+  await applyPull(db, { ...pull, staff: { ...pull.staff, role: 'kitchen' } }, true)
+  expect(await db.shifts.get(loser.id)).toMatchObject({ countedCash: closing.countedCash })
+  expect(await listShiftAliasNotices(db)).toEqual([])
+
+  await applyPull(db, pull)
+  expect(await db.shifts.get(loser.id)).toBeUndefined()
+  expect(await getShiftAlias(db, loser.id)).toMatchObject({
+    canonicalId: canonical.id,
+    unconfirmedClose: { countedCash: closing.countedCash, closedAt, notes: closing.notes, dismissed: false },
+  })
+  expect((await getShiftAlias(db, loser.id))?.closing).toBeUndefined()
+  expect(await db.outbox.toArray()).toMatchObject([{ mutationId: 'close-id', payload: closing }])
+})
+
+it('fetches the canonical shift when an incremental pull only contains its alias', async () => {
+  const db = openStore()
+  const staff = { id: 'cash', name: 'Касса', role: 'cashier' as const }
+  await saveSession(db, { token: 'token', staff, expiresAt: '2099-01-01T00:00:00Z' })
+  await kvSet(db, PULL_CURSOR_KEY, { scope: 'cashier:cash', at })
+  await db.shifts.add(loser)
+  const delta = {
+    staff, server_time: closedAt, shifts: [], orders: [], menu: [], categories: [], tables: [],
+    shift_aliases: [{ id: loser.id, canonical_shift_id: canonical.id }],
+  }
+  const pull = vi.fn<Api['pull']>().mockResolvedValueOnce(delta).mockResolvedValueOnce({
+    ...delta, shifts: [{ id: canonical.id, status: 'open', opened_at: at, initial_cash: canonical.initialCash }],
+  })
+  const engine = new SyncEngine(db, { ...supabaseApi, pull }, true)
+  const sync = vi.spyOn(engine, 'sync')
+  await engine.sync()
+  await sync.mock.results[1]?.value
+  expect(pull.mock.calls).toEqual([['token', at], ['token', null]])
+  expect(await db.shifts.get(loser.id)).toBeUndefined()
+  expect(await db.shifts.get(canonical.id)).toMatchObject({ initialCash: canonical.initialCash, status: 'open' })
+})
+
+it.each(['queued payment metadata', 'a matching cached payment from an older client'])(
+  'waits for the selected drawer opening using %s when the wire payload names the original drawer',
+  async (source) => {
+    const db = openStore()
+    const prior: Shift = {
+      ...canonical, id: 'A', source: 'pos', status: 'closed',
+      openedAt: '2026-11-29T11:00:00Z', closedAt: '2026-11-29T12:30:00Z',
+    }
+    await db.shifts.bulkPut([prior, { ...loser, source: 'pos' }])
+    const order = {
+      ...newOrder({ type: 'takeaway', cashierName: loser.cashierName, deviceId: 'B', shiftId: prior.id }),
+      number: '042', total: 40_000,
+    }
+    await db.orders.add(order)
+    await enqueue(db, 'shift.upsert', loser.id, opening, 'open-id')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(at))
+    await pay(db, order, 'cash', 40_000)
+    const payment = await db.outbox.where('entityId').equals(order.id).first()
+    expect(payment).toMatchObject({ paymentShiftId: loser.id, payload: { shiftId: prior.id, paymentStatus: 'paid' } })
+    if (source.includes('older')) await db.outbox.update(payment!.seq!, { paymentShiftId: undefined })
+    const applyMutation = vi.fn<Api['applyMutation']>()
+      .mockRejectedValueOnce(new ServerError('Opening blocked temporarily', true))
+      .mockResolvedValueOnce(openAck)
+      .mockResolvedValueOnce(accepted)
+    const api = { ...supabaseApi, applyMutation }
+
+    expect(await flushOutbox(db, api, 'token', () => 0)).toMatchObject({ sent: 0, failed: 1 })
+    expect(await flushOutbox(db, api, 'token', () => 1_000)).toMatchObject({ sent: 0 })
+    expect(applyMutation).toHaveBeenCalledExactlyOnceWith('token', 'open-id', 'shift.upsert', opening)
+
+    expect(await flushOutbox(db, api, 'token', () => 2_000)).toMatchObject({ sent: 2 })
+    expect(applyMutation.mock.calls.slice(1)).toEqual([
+      ['token', 'open-id', 'shift.upsert', opening],
+      ['token', payment!.mutationId, 'order.upsert', payment!.payload],
+    ])
+    expect(await db.orders.get(order.id)).toMatchObject({ shiftId: canonical.id, paymentStatus: 'paid' })
+    expect(await db.outbox.count()).toBe(0)
+  },
+)

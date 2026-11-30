@@ -93,7 +93,9 @@ export async function restoreBackup(db: LocalDb, file: unknown) {
       result.shifts++
     }
     for (const o of queue) {
-      if (await enqueue(db, o.kind, o.entityId, o.payload, o.mutationId, o.createdAt)) result.queued++
+      const paymentShiftId = o.kind === 'order.upsert' && o.payload.paymentStatus === 'paid' && o.paymentShiftId &&
+        uuidPattern.test(o.paymentShiftId) ? o.paymentShiftId : undefined
+      if (await enqueue(db, o.kind, o.entityId, o.payload, o.mutationId, o.createdAt, paymentShiftId)) result.queued++
     }
     for (const [index, o] of orders.entries()) {
       if (await db.orders.get(o.id)) continue

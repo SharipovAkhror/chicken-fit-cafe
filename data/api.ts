@@ -7,11 +7,13 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 export type StaffRole = 'cashier' | 'kitchen' | 'admin'
 export type Staff = { id: string; name: string; role: StaffRole }
 export type LoginResult = { token: string; expires_at: string; staff: Staff } | { error: 'invalid_pin' | 'too_many_attempts' }
+export type ShiftAliasRow = { id: string; canonical_shift_id: string; has_close_attempt?: boolean }
 export type PullResult = {
   server_time: string
   staff: Staff
   orders: Record<string, unknown>[]
   shifts: Record<string, unknown>[]
+  shift_aliases?: ShiftAliasRow[]
   menu: Record<string, unknown>[]
   categories: Record<string, unknown>[]
   tables: Record<string, unknown>[]

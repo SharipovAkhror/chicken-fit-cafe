@@ -29,6 +29,8 @@ export function ShiftConflictNotices() {
           <div>
             {alias.opening && !alias.opening.dismissed && <p>На сервере уже была открыта смена. Размен с этой кассы сохранён отдельно.</p>}
             {alias.closing && !alias.closing.dismissed && <p>Закрытие с этой кассы не изменило смену на сервере. Пересчёт сохранён отдельно.</p>}
+            {!alias.closing && alias.unconfirmedClose && !alias.unconfirmedClose.dismissed &&
+              <p>Пересчёт {money(alias.unconfirmedClose.countedCash)} сохранён на этой кассе. Проверьте итог смены.</p>}
           </div>
           <button className="btn" onClick={() => void dismissShiftAliasNotice(db, id, alias)}>Понятно</button>
         </div>
