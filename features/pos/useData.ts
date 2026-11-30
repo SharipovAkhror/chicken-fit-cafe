@@ -4,7 +4,7 @@ import menuJson from '@/content/menu.json'
 import { useRuntime } from '@/features/app/runtime'
 import { isKitchenItem } from '@/domain/cart'
 import type { CategoryRow, MenuItemRow, TableRow } from '@/data/local-db'
-import type { Order, Shift } from '@/domain/order'
+import { isActive, type Order, type Shift } from '@/domain/order'
 
 type MJ = { categories: Array<{ id: string; title: { ru: string }; items: Array<{ id: string; name: { ru: string }; price: number; available?: boolean; image?: string; weight?: number }> }> }
 
@@ -50,10 +50,11 @@ export function useActiveOrders(enabled = true): Order[] | undefined {
   const { db } = useRuntime()
   return useLiveQuery(async () => {
     if (!enabled) return []
-    const since = new Date(Date.now() - 3 * 86400_000).toISOString()
-    const recent = await db.orders.where('createdAt').above(since).toArray()
-    const unpaid = await db.orders.filter((o) => o.paymentStatus === 'unpaid' && o.status !== 'cancelled').toArray()
-    const map = new Map([...recent, ...unpaid].map((o) => [o.id, o]))
+    const horizon = Date.now() - 3 * 86400_000
+    const recent = await db.orders.where('createdAt').above(new Date(horizon).toISOString()).toArray()
+    const carried = await db.orders.filter((o) => isActive(o) ||
+      (o.paymentStatus === 'paid' && !!o.paidAt && Date.parse(o.paidAt) > horizon)).toArray()
+    const map = new Map([...recent, ...carried].map((o) => [o.id, o]))
     return [...map.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }, [db, enabled])
 }

@@ -94,7 +94,7 @@ function fakeServer() {
         if (kind === 'menu.upsert' || (kind === 'legacy.menu' && !menu.has(payload.id))) updateCatalog(menu, payload)
         return { duplicate: false, result: {} }
       }
-      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [stuckPaidOrder(), ...(st.history ||= historyOrders())], shifts: [], menu: [...menu.values()], categories, tables }
+      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [stuckPaidOrder(), ...(st.extraOrders ?? []), ...(st.history ||= historyOrders())], shifts: [], menu: [...menu.values()], categories, tables }
       case 'rescue_store_snapshot': {
         const sha = a.p_snapshot.sha256
         const duplicate = st.snapshots.has(sha)
@@ -571,6 +571,27 @@ async function run() {
       check('нет ошибок JS', errors.length === 0)
       if (errors.length) console.log(errors)
     }
+    await ctx.close()
+  }
+  // Чек создан раньше горизонта истории, но оплаченный сегодня заказ нужен на кухне той же кассы.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 } })
+    const { st } = await mockSupabase(ctx)
+    const original = stuckPaidOrder()
+    const tender = new Date().toISOString()
+    st.extraOrders = [{
+      ...original, id: '00000000-0000-4000-8000-000000000014', order_number: '014',
+      created_at: new Date(Date.now() - 4 * 86400_000).toISOString(), paid_at: tender,
+      kitchen_sent_at: tender, updated_at: tender,
+    }]
+    const page = await ctx.newPage()
+    await page.goto(`${BASE}/pos`)
+    await page.getByLabel('PIN сотрудника').fill('12345678')
+    await page.getByRole('button', { name: 'Войти' }).click()
+    await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Кухня', exact: true }).click()
+    const receipt = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '№014', exact: true }) })
+    await receipt.waitFor()
+    check('кухня кассы получает старый заказ, оплаченный сегодня', await receipt.getByText('Стол 5 · оплачен').isVisible())
     await ctx.close()
   }
   // тёмная тема
