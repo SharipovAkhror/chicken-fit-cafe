@@ -1,4 +1,7 @@
 begin;
+-- Both scenarios require their own current drawer. Earlier suites commit cash activity at now().
+truncate table public.shifts cascade;
+savepoint empty_drawer;
 do $$
 declare
   token text := public.pos_login('1234', 'shift-integrity-cashier')->>'token';
@@ -86,6 +89,7 @@ begin
   end if;
 end $$;
 
+rollback to savepoint empty_drawer;
 do $$
 declare
   token text := public.pos_login('1234', 'shift-integrity-offline')->>'token';
