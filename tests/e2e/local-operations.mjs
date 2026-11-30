@@ -124,9 +124,13 @@ try {
     dishNet: before.dishNet + amount,
   })
   await nav('Смена')
+  const reportRpc = rpc + 'report_shift'
+  await till.route(reportRpc, (route) => route.abort('failed'))
   await till.getByRole('button', { name: 'Закрыть смену (Z)' }).click()
   await till.getByRole('textbox', { name: 'Наличные, сум' }).fill('100000')
   await till.getByRole('button', { name: 'Подтвердить закрытие' }).click()
+  await till.getByText('Закрытие записано на этой кассе. Итог ждёт подтверждения сервера.', { exact: true }).waitFor()
+  await till.unroute(reportRpc)
   await till.getByRole('heading', { name: 'Последняя закрытая смена №' + shiftNumber, exact: true }).waitFor()
   await synced.waitFor()
   await till.reload()

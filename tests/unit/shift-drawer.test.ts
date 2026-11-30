@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+import { supabaseApi } from '@/data/api'
 import { LocalDb } from '@/data/local-db'
+import { flushOutbox } from '@/data/outbox'
 import { localShiftSummary, type Order, type Shift } from '@/domain/order'
 import { cancelOrder, newOrder, pay } from '@/features/pos/actions'
 
@@ -42,4 +44,31 @@ describe('cash in reopened receipts', () => {
       await db.delete()
     }
   })
+})
+
+it('uses the open drawer for the first payment of a receipt from a closed shift', async () => {
+  const db = new LocalDb(`shift-first-payment-${crypto.randomUUID()}`)
+  const order: Order = { ...receipt, reopenedAt: null, reopenPaidAmount: null, reopenPaidMethod: null }
+  const next: Shift = { ...shift, id: 'next-drawer', source: 'pos', status: 'open', closedAt: null, openedAt: new Date(Date.now() - 60_000).toISOString() }
+  try {
+    await db.shifts.add(shift)
+    await db.orders.add(order)
+    await expect(pay(db, order, 'cash', 40_000)).rejects.toThrow('Дождитесь открытия смены')
+    expect(await db.outbox.count()).toBe(0)
+    expect(await db.orders.get(order.id)).toMatchObject({ paymentStatus: 'unpaid' })
+
+    await db.shifts.add(next)
+    const paid = await pay(db, order, 'cash', 40_000)
+    expect(paid).toMatchObject({ shiftId: next.id, paymentStatus: 'paid' })
+    expect(localShiftSummary(shift, [paid]).cash_revenue).toBe(0)
+    expect(localShiftSummary(next, [paid]).cash_revenue).toBe(40_000)
+    expect((await db.outbox.toArray())[0].payload).toMatchObject({ shiftId: shift.id, paidAt: paid.paidAt })
+
+    const api = { ...supabaseApi, applyMutation: async () => ({ result: { ignored: 'payment_shift_closed' } }) }
+    expect(await flushOutbox(db, api, 'token')).toMatchObject({
+      sent: 1, needsFullPull: true, orderConflict: expect.stringContaining('Сверьте расчёт перед повторной оплатой'),
+    })
+  } finally {
+    await db.delete()
+  }
 })

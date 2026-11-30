@@ -72,16 +72,21 @@ export function ShiftView() {
       setReport(null)
     } else if (mode === 'close' && target) {
       const closed = await closeShift(db, target, amount, notes)
-      if (closed.countedCash !== amount) throw new Error('Shift counted elsewhere')
       await getEngine().sync()
       setReport(null)
-      const confirmed = await db.shifts.get(closed.id)
-      if (confirmed && confirmed.countedCash !== amount) {
-        setError('По этой смене уже записана другая сумма наличных. Проверьте итог смены.')
-        clearForm()
-        return
+      let confirmed: ShiftSummary | undefined
+      if (await db.outbox.count() === 0) {
+        try { confirmed = await api.reportShift(session!.token, closed.id) as unknown as ShiftSummary }
+        catch { /* Серверный итог можно запросить после восстановления связи. */ }
       }
-      setNotice(await db.outbox.count() ? 'Смена закрыта на этой кассе. Сервер подтвердит итог после синхронизации.' : 'Смена закрыта. Итог доступен для просмотра и печати.')
+      if (!confirmed?.closed_at || confirmed.counted_cash == null) {
+        setNotice('Закрытие записано на этой кассе. Итог ждёт подтверждения сервера.')
+      } else if (confirmed.counted_cash !== amount) {
+        setReport({ summary: confirmed, local: false })
+        setError(`На сервере уже записан пересчёт ${money(confirmed.counted_cash)}. Сверьте итог смены.`)
+      } else {
+        setNotice('Смена закрыта. Итог доступен для просмотра и печати.')
+      }
     } else if (mode === 'opening-cash' || mode === 'reconcile') {
       if (!target) return
       if (opening && Number(opening) > 500_000_000) { setError('Проверьте сумму размена.'); return }

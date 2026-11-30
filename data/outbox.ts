@@ -80,6 +80,8 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
           res.orderConflict = 'Заказ успели возобновить. Отмена отклонена. Откройте заказ и проверьте оплату.'
         } else if (row.kind === 'order.upsert' && result.ignored === 'reopen_shift_closed') {
           res.orderConflict = `Оплата заказа${orderNumber} не принята. Исходная смена закрыта. Сверьте расчёт.`
+        } else if (row.kind === 'order.upsert' && result.ignored === 'payment_shift_closed') {
+          res.orderConflict = `Оплата заказа${orderNumber} не записана: на момент расчёта смена была закрыта. Сверьте расчёт перед повторной оплатой.`
         } else if (row.kind === 'shift.upsert' && result.ignored === 'shift_count_conflict') {
           res.orderConflict = 'По этой смене уже записана другая сумма наличных. Проверьте итог смены.'
         } else if (row.kind === 'order.upsert' && row.payload.paymentStatus === 'paid' &&

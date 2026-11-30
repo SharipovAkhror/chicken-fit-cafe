@@ -77,8 +77,17 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
       throw new Error('Заказ уже изменён. Откройте его заново.')
     }
     const current = stored ?? o
-    if (prepaidOf(current) > 0 && current.shiftId && (await db.shifts.get(current.shiftId))?.status === 'closed') {
-      throw new Error('Исходная смена закрыта. Подтвердите возврат и оформите новый заказ.')
+    const paymentTime = Date.now()
+    const paidAt = new Date(paymentTime).toISOString()
+    const originalShift = current.shiftId ? await db.shifts.get(current.shiftId) : undefined
+    let paymentShiftId = current.shiftId
+    if (originalShift?.status === 'closed') {
+      if (prepaidOf(current) > 0) throw new Error('Исходная смена закрыта. Подтвердите возврат и оформите новый заказ.')
+      const openShifts = await db.shifts.where('status').equals('open').filter((shift) => shift.source !== 'legacy_rescue' &&
+        (shift.source === 'dev_test') === (originalShift.source === 'dev_test') && Date.parse(shift.openedAt) <= paymentTime).toArray()
+      const nextShift = openShifts.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt) || a.id.localeCompare(b.id))[0]
+      if (!nextShift) throw new Error('Кассовая смена закрыта. Дождитесь открытия смены перед оплатой.')
+      paymentShiftId = nextShift.id
     }
     const requiredMethod = requiredPaymentMethod(stored ?? o)
     if (requiredMethod && requiredMethod !== method) {
@@ -91,12 +100,13 @@ export async function pay(db: LocalDb, o: Order, method: PaymentMethod, cashRece
       ...o,
       paymentStatus: 'paid',
       paymentMethod: method,
-      paidAt: new Date().toISOString(),
+      paidAt,
+      shiftId: paymentShiftId,
       cashReceived: method === 'cash' ? cashReceived : null,
       changeAmount: method === 'cash' && cashReceived ? Math.max(0, cashReceived - o.total) : null,
       status,
       kitchenSentAt: o.kitchenSentAt ?? stored?.kitchenSentAt ?? (status === 'sent' ? new Date().toISOString() : null),
-    })
+    }, { shiftId: current.shiftId })
   })
   getEngine().kick()
   return next
