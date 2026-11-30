@@ -25,20 +25,17 @@ const JSON_TITLES: Record<string, string> = Object.fromEntries((menuJson as unkn
 /** canEdit — админ и кассир (добавить/изменить/фото); isAdmin — только админ (убрать из меню, скрытые позиции). */
 export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?: boolean; canEdit?: boolean }) {
   const { db, session } = useRuntime()
-  const items = useLiveQuery(() => db.menu.toArray(), [db])
-  const cats = useLiveQuery(() => db.categories.toArray(), [db])
+  const menuRows = useLiveQuery(() => db.menu.toArray(), [db])
+  const categoryRows = useLiveQuery(() => db.categories.toArray(), [db])
+  const items = menuRows ?? []
+  const cats = categoryRows ?? []
   const sync = useSyncState()
   const [form, setForm] = useState<MenuItemRow | 'new' | null>(null)
   const [q, setQ] = useState('')
   const [catF, setCatF] = useState<string | null>(null)
   const [stopOnly, setStopOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  if (!items || !cats) return <p className="page muted" role="status">Загружаем меню…</p>
-  if (items.length === 0 && sync.configured && !sync.lastSyncAt) {
-    return <p className="page muted" role="status">
-      {sync.online && !sync.lastError ? 'Загружаем меню…' : 'Каталог пока недоступен. Касса получит его после восстановления связи.'}
-    </p>
-  }
+  const catalogPending = !menuRows || !categoryRows || (items.length === 0 && sync.configured && !sync.lastSyncAt)
   const save = async (m: MenuItemRow, patch: Partial<MenuItemRow>) => {
     setError(null)
     try {
@@ -64,7 +61,9 @@ export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?
   const stopCount = visible.filter((i) => !i.available).length
   return (
     <div className="page grid gap-4" style={{ maxWidth: 1040, gridTemplateColumns: 'minmax(0, 1fr)' }}>
-      <div className="menu-stats" aria-label="Сводка по меню">
+      {catalogPending ? <p className="muted" role="status">
+        {sync.online && !sync.lastError ? 'Загружаем меню…' : 'Каталог пока недоступен. Касса получит его после восстановления связи.'}
+      </p> : <div className="menu-stats" aria-label="Сводка по меню">
         <button type="button" className="mstat" aria-pressed={!stopOnly && !catF} onClick={() => { setStopOnly(false); setCatF(null) }}>
           <span className="kpi-ico" data-tone="brand"><BookOpen size={18} aria-hidden /></span><span><b>{visible.length}</b><span className="mstat-l">блюд в меню</span></span>
         </button>
@@ -73,7 +72,7 @@ export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?
           <span className="kpi-ico" data-tone="warning"><Ban size={18} aria-hidden /></span><span><b>{stopCount}</b><span className="mstat-l">в стоп-листе</span></span>
         </button>
         <div className="mstat"><span className="kpi-ico" data-tone="accent"><Layers size={18} aria-hidden /></span><span><b>{new Set(visible.map((i) => i.categoryId)).size}</b><span className="mstat-l">категорий</span></span></div>
-      </div>
+      </div>}
       {error && <p className="banner banner-danger" role="alert">{error}</p>}
       <div className="flex gap-2 flex-wrap items-center">
         <label className="search flex-1" style={{ minWidth: 180, maxWidth: 360 }}>
@@ -117,7 +116,7 @@ export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?
           })}
         </section>
       ))}
-      {active.length === 0 && (
+      {!catalogPending && active.length === 0 && (
         <div className="empty-card"><span className="empty-ico"><Search size={22} aria-hidden /></span><span><b>{stopOnly ? 'В стоп-листе пусто — всё в продаже' : 'Ничего не найдено'}</b>
           <span className="block muted text-sm">{stopOnly ? 'Нажмите «блюд в меню», чтобы увидеть всё' : 'Проверьте название или выберите «Все»'}</span></span></div>
       )}
