@@ -47,7 +47,10 @@ export function ShiftView() {
   const { db, session, deviceId } = useRuntime()
   const { online, pending } = useSyncState()
   const shift = useOpenShift()
-  const last = useLiveQuery(() => db.shifts.where('status').equals('closed').reverse().sortBy('openedAt'), [db])
+  const last = useLiveQuery(async () => {
+    const closed = await db.shifts.where('status').equals('closed').toArray()
+    return closed.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt))
+  }, [db])
   const [cash, setCash] = useState('')
   const [notes, setNotes] = useState('')
   const [opening, setOpening] = useState('')

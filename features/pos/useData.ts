@@ -63,7 +63,7 @@ export function useOpenShift(): Shift | null | undefined {
   const { db } = useRuntime()
   return useLiveQuery(async () => {
     const open = await db.shifts.where('status').equals('open').toArray()
-    open.sort((a, b) => b.openedAt.localeCompare(a.openedAt))
+  open.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt))
     return open.find((s) => s.source !== 'legacy_rescue') ?? open[0] ?? null
   }, [db])
 }
