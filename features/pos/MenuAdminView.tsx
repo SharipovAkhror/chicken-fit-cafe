@@ -7,7 +7,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useEffect, useRef, useState } from 'react'
 import { Ban, BookOpen, Camera, CheckCircle2, ChevronRight, Image as ImageIcon, ImageOff, Layers, Loader2, Pencil, Plus, Search, Trash2, UtensilsCrossed, X } from 'lucide-react'
-import { useRuntime, getEngine } from '@/features/app/runtime'
+import { useRuntime, getEngine, useSyncState } from '@/features/app/runtime'
 import type { MenuItemRow } from '@/data/local-db'
 import { formatUZS } from '@/domain/money'
 import { uuidv4 } from '@/domain/ids'
@@ -25,13 +25,20 @@ const JSON_TITLES: Record<string, string> = Object.fromEntries((menuJson as unkn
 /** canEdit — админ и кассир (добавить/изменить/фото); isAdmin — только админ (убрать из меню, скрытые позиции). */
 export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?: boolean; canEdit?: boolean }) {
   const { db, session } = useRuntime()
-  const items = useLiveQuery(() => db.menu.toArray(), [db]) ?? []
-  const cats = useLiveQuery(() => db.categories.toArray(), [db]) ?? []
+  const items = useLiveQuery(() => db.menu.toArray(), [db])
+  const cats = useLiveQuery(() => db.categories.toArray(), [db])
+  const sync = useSyncState()
   const [form, setForm] = useState<MenuItemRow | 'new' | null>(null)
   const [q, setQ] = useState('')
   const [catF, setCatF] = useState<string | null>(null)
   const [stopOnly, setStopOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  if (!items || !cats) return <p className="page muted" role="status">Загружаем меню…</p>
+  if (items.length === 0 && sync.configured && !sync.lastSyncAt) {
+    return <p className="page muted" role="status">
+      {sync.online && !sync.lastError ? 'Загружаем меню…' : 'Каталог пока недоступен. Касса получит его после восстановления связи.'}
+    </p>
+  }
   const save = async (m: MenuItemRow, patch: Partial<MenuItemRow>) => {
     setError(null)
     try {
