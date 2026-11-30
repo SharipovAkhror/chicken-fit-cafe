@@ -77,12 +77,13 @@ begin
   set role anon;
   -- закрытие смены -> z_snapshot с серверными итогами
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', sid, 'status', 'closed', 'closedAt', now(), 'countedCash', 146000));
+    jsonb_build_object('id', sid, 'status', 'closed', 'closedAt', now() + interval '1 second', 'countedCash', 146000));
   s := public.report_shift(tok, sid);
   if (s->>'total_revenue')::int <> 46000 or (s->>'cash_revenue')::int <> 46000 or (s->>'expected_cash')::int <> 146000
      then raise exception 'FAIL: shift summary %', s; end if;
   reset role;
-  if (select z_snapshot->>'total_revenue' from public.shifts where id = sid) <> '46000' then raise exception 'FAIL: z snapshot'; end if;
+  if (select z_snapshot->>'total_revenue' from public.shifts where id = sid) is distinct from '46000'
+    then raise exception 'FAIL: z snapshot'; end if;
   set role anon;
   raise notice 'OK 5 order/shift/idempotency/kitchen/z';
 end $$;

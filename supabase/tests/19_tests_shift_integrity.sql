@@ -10,12 +10,13 @@ declare
   reopen_result jsonb;
   result jsonb;
   reopened_at timestamptz;
+  cutoff timestamptz := now();
 begin
   perform public.pos_apply_mutation(token, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', shift_id, 'openedAt', now(), 'initialCash', 10000, 'status', 'open'));
+    jsonb_build_object('id', shift_id, 'openedAt', cutoff - interval '1 minute', 'initialCash', 10000, 'status', 'open'));
   sale := jsonb_build_object('id', receipt, 'number', '190', 'type', 'takeaway',
-    'createdAt', now(), 'status', 'completed', 'paymentStatus', 'paid',
-    'paymentMethod', 'cash', 'paidAt', now(), 'shiftId', shift_id,
+    'createdAt', cutoff - interval '1 second', 'status', 'completed', 'paymentStatus', 'paid',
+    'paymentMethod', 'cash', 'paidAt', cutoff - interval '1 second', 'shiftId', shift_id,
     'items', jsonb_build_array(jsonb_build_object('id', 'tea', 'name', 'Чай', 'qty', 1, 'price', 30000)),
     'subtotal', 30000, 'total', 30000);
   perform public.pos_apply_mutation(token, gen_random_uuid(), 'order.upsert', sale);
@@ -41,14 +42,14 @@ begin
   end if;
 
   perform public.pos_apply_mutation(token, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', shift_id, 'closedAt', now(), 'status', 'closed', 'countedCash', 40000));
+    jsonb_build_object('id', shift_id, 'closedAt', cutoff, 'status', 'closed', 'countedCash', 40000));
   select z_snapshot into report from public.shifts where id = shift_id;
   if (report->>'expected_cash')::integer is distinct from 40000
      or (report->>'retained_cash')::integer is distinct from 30000 then
     raise exception 'Closing the shift dropped the retained cash: %', report;
   end if;
   result := public.pos_apply_mutation(token, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', shift_id, 'closedAt', now(), 'status', 'closed', 'countedCash', 41000));
+    jsonb_build_object('id', shift_id, 'closedAt', cutoff, 'status', 'closed', 'countedCash', 41000));
   if result->'result'->>'ignored' is distinct from 'shift_count_conflict'
      or (select counted_cash from public.shifts where id = shift_id) is distinct from 40000 then
     raise exception 'A different count after closing was silently accepted: %', result;
@@ -57,7 +58,7 @@ begin
   if result->>'error' is distinct from 'shift_closed' then raise exception 'Refund was posted without an active drawer: %', result; end if;
 
   perform public.pos_apply_mutation(token, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', next_shift_id, 'openedAt', now(), 'initialCash', 60000, 'status', 'open'));
+    jsonb_build_object('id', next_shift_id, 'openedAt', cutoff, 'initialCash', 60000, 'status', 'open'));
   result := public.pos_refund_reopened_order(token, receipt, reopened_at - interval '1 second', 'Гость ушёл');
   if result->>'error' is distinct from 'receipt_changed' then
     raise exception 'Refund accepted a stale receipt generation: %', result;
