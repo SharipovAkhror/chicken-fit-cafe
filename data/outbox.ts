@@ -68,24 +68,44 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
     }
     try {
       const { duplicate, result } = await api.applyMutation(token, row.mutationId, row.kind, row.payload)
-      await db.outbox.delete(row.seq!)
+      const rejection = result && typeof result === 'object' && 'ignored' in result ? result : undefined
+      if (row.kind === 'order.upsert' && rejection?.ignored === 'payment_shift_closed' &&
+          'status' in rejection && rejection.status === null) {
+        // The server has no order to return in the next pull. Keep the cart as a recoverable draft.
+        await db.transaction('rw', db.orders, db.outbox, async () => {
+          const local = await db.orders.get(row.entityId)
+          if (local?.paymentStatus === 'paid' && local.paidAt === row.payload.paidAt) {
+            await db.orders.update(row.entityId, {
+              status: 'open', paymentStatus: 'unpaid', paidAt: null, paymentMethod: null, kitchenSentAt: null,
+              cashReceived: null, changeAmount: null, dirty: true,
+              shiftId: typeof row.payload.shiftId === 'string' ? row.payload.shiftId : null,
+            })
+          }
+          await db.outbox.delete(row.seq!)
+        })
+      } else {
+        await db.outbox.delete(row.seq!)
+      }
       if (duplicate || (result && typeof result === 'object' && ('skipped' in result || 'ignored' in result || 'already' in result))) {
         res.needsFullPull = true
       }
-      if (result && typeof result === 'object' && 'ignored' in result) {
+      if (rejection) {
+        const { ignored } = rejection
         const orderNumber = typeof row.payload.number === 'string' ? ` №${row.payload.number}` : ''
-        if (row.kind === 'order.merge' && result.ignored === 'merge_conflict') {
+        if (row.kind === 'order.merge' && ignored === 'merge_conflict') {
           res.orderConflict = `Заказы изменились. Объединение не выполнено. Проверьте счёт${orderNumber}.`
-        } else if (row.kind === 'order.cancel' && (result.ignored === 'stale_cancel' || result.ignored === 'refund_required')) {
+        } else if (row.kind === 'order.cancel' && (ignored === 'stale_cancel' || ignored === 'refund_required')) {
           res.orderConflict = 'Заказ успели возобновить. Отмена отклонена. Откройте заказ и проверьте оплату.'
-        } else if (row.kind === 'order.upsert' && result.ignored === 'reopen_shift_closed') {
+        } else if (row.kind === 'order.upsert' && ignored === 'reopen_shift_closed') {
           res.orderConflict = `Оплата заказа${orderNumber} не принята. Исходная смена закрыта. Сверьте расчёт.`
-        } else if (row.kind === 'order.upsert' && result.ignored === 'payment_shift_closed') {
+        } else if (row.kind === 'order.upsert' && ignored === 'payment_shift_closed') {
           res.orderConflict = `Оплата заказа${orderNumber} не записана: на момент расчёта смена была закрыта. Сверьте расчёт перед повторной оплатой.`
-        } else if (row.kind === 'shift.upsert' && result.ignored === 'shift_count_conflict') {
+        } else if (row.kind === 'shift.upsert' && ignored === 'shift_count_conflict') {
           res.orderConflict = 'По этой смене уже записана другая сумма наличных. Проверьте итог смены.'
+        } else if (row.kind === 'shift.upsert' && ignored === 'shift_close_before_payment') {
+          res.orderConflict = 'Сервер оставил смену открытой. После времени закрытия поступила оплата. Обновите X-отчёт и пересчитайте наличные.'
         } else if (row.kind === 'order.upsert' && row.payload.paymentStatus === 'paid' &&
-                   (result.ignored === 'already_paid' || result.ignored === 'cancelled' || result.ignored === 'stale_payment')) {
+                   (ignored === 'already_paid' || ignored === 'cancelled' || ignored === 'stale_payment')) {
           res.orderConflict = `Сервер отклонил повторную оплату заказа${orderNumber}. Сверьте сумму и способ оплаты.`
         }
       }

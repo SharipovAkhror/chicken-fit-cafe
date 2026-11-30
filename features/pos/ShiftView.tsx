@@ -79,7 +79,9 @@ export function ShiftView() {
         try { confirmed = await api.reportShift(session!.token, closed.id) as unknown as ShiftSummary }
         catch { /* Серверный итог можно запросить после восстановления связи. */ }
       }
-      if (!confirmed?.closed_at || confirmed.counted_cash == null) {
+      if (confirmed && !confirmed.closed_at) {
+        setError('Смена ещё открыта на сервере. Проверьте X-отчёт перед закрытием.')
+      } else if (confirmed?.counted_cash == null) {
         setNotice('Закрытие записано на этой кассе. Итог ждёт подтверждения сервера.')
       } else if (confirmed.counted_cash !== amount) {
         setReport({ summary: confirmed, local: false })

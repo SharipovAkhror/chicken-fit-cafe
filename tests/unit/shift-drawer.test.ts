@@ -64,10 +64,16 @@ it('uses the open drawer for the first payment of a receipt from a closed shift'
     expect(localShiftSummary(next, [paid]).cash_revenue).toBe(40_000)
     expect((await db.outbox.toArray())[0].payload).toMatchObject({ shiftId: shift.id, paidAt: paid.paidAt })
 
-    const api = { ...supabaseApi, applyMutation: async () => ({ duplicate: false, result: { ignored: 'payment_shift_closed' } }) }
+    const api = { ...supabaseApi, applyMutation: async () => ({
+      duplicate: true, result: { ignored: 'payment_shift_closed', status: null },
+    }) }
     expect(await flushOutbox(db, api, 'token')).toMatchObject({
       sent: 1, needsFullPull: true, orderConflict: expect.stringContaining('Сверьте расчёт перед повторной оплатой'),
     })
+    expect(await db.orders.get(order.id)).toMatchObject({
+      shiftId: shift.id, total: 40_000, paymentStatus: 'unpaid', paidAt: null, status: 'open', dirty: true,
+    })
+    expect(await db.outbox.count()).toBe(0)
   } finally {
     await db.delete()
   }
