@@ -73,9 +73,13 @@ try {
   await second.page.getByRole('button', { name: 'Подтвердить закрытие' }).click()
   await heading(second.page, 'Закрытие ждёт подтверждения').waitFor()
 
+  const reconnectAt = time + 12_000
+  await Promise.all([first.page, second.page].map((page) => page.clock.setFixedTime(new Date(reconnectAt))))
   const isOpen = (entry) => entry.p_kind === 'shift.upsert' && entry.p_payload.status === 'open'
   const canonical = mutation(first.page, isOpen)
   await first.ctx.setOffline(false)
+  await nav(first.page, 'Настройки')
+  await first.page.getByRole('button', { name: 'Проверить связь' }).click()
   drawer = (await (await canonical).json()).result.id
   assert.ok(drawer)
 
@@ -89,26 +93,30 @@ try {
   })
   const loss = second.page.waitForResponse((reply) => reply.url() === rpc + 'pos_apply_mutation' && reply.status() === 503)
   await second.ctx.setOffline(false)
+  await nav(second.page, 'Настройки')
+  await second.page.getByRole('button', { name: 'Проверить связь' }).click()
   await loss
   assert.equal(lost.result.ignored, 'shift_open_conflict')
   assert.equal(lost.result.canonical_shift_id, drawer)
   assert.notEqual(lost.p_payload.id, drawer)
 
-  await second.page.waitForFunction((id) => new Promise((resolve) => {
+  await second.page.waitForFunction(({ id, retryAfter }) => new Promise((resolve) => {
     const opening = indexedDB.open('cf2')
     opening.onerror = () => resolve(false)
     opening.onsuccess = () => {
       const db = opening.result
       const row = db.transaction('outbox').objectStore('outbox').index('mutationId').get(id)
-      row.onsuccess = () => { db.close(); resolve(row.result?.attempts > 0) }
+      row.onsuccess = () => { db.close(); resolve(row.result?.nextAttemptAt > retryAfter) }
       row.onerror = () => { db.close(); resolve(false) }
     }
-  }), lost.p_mutation_id, { polling: 100 })
-  await second.page.clock.setFixedTime(new Date(time + 12_000))
+  }), { id: lost.p_mutation_id, retryAfter: reconnectAt }, { polling: 100 })
+  await second.page.clock.setFixedTime(new Date(reconnectAt + 20_000))
   const duplicate = mutation(second.page, isOpen)
   const sale = mutation(second.page, (entry) => entry.p_kind === 'order.upsert' && entry.p_payload.paymentStatus === 'paid')
   const close = mutation(second.page, (entry) => entry.p_kind === 'shift.upsert' && entry.p_payload.status === 'closed')
   await second.page.reload()
+  await nav(second.page, 'Настройки')
+  await second.page.getByRole('button', { name: 'Проверить связь' }).click()
   const [retried, paid, rejected] = await Promise.all([duplicate, sale, close])
   assert.equal(retried.request().postDataJSON().p_mutation_id, lost.p_mutation_id)
   assert.deepEqual(await retried.json(), { duplicate: true, result: lost.result })
@@ -138,7 +146,7 @@ try {
     if (winner && drawer) {
       await call(winner, 'pos_apply_mutation', {
         p_mutation_id: randomUUID(), p_kind: 'shift.upsert',
-        p_payload: { id: drawer, status: 'closed', closedAt: new Date(time + 20_000).toISOString(), countedCash: 100_000 },
+        p_payload: { id: drawer, status: 'closed', closedAt: new Date(time + 1000).toISOString(), countedCash: 100_000 },
       })
     }
   } finally {
