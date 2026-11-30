@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 DB=cf_migration_test
 if [ -n "${PGHOST:-}" ]; then as() { "$@"; }; else as() { sudo -u postgres "$@"; }; fi
 as dropdb --if-exists "$DB"
-as createdb "$DB"
+# Match Cyrillic case handling even on Windows clusters initialized with the C locale.
+as createdb --template=template0 --encoding=UTF8 --locale-provider=icu --icu-locale=ru-RU "$DB"
 run() { as psql -q -v ON_ERROR_STOP=1 -d "$DB" -f "$1"; }
 run tests/00_local_supabase_stub.sql
 run tests/01_prod_state_fixture.sql
