@@ -1,4 +1,6 @@
 begin;
+-- The fixed schedule below must not overlap a drawer left by another test.
+truncate table public.shifts cascade;
 do $$
 declare
   cashier public.staff;

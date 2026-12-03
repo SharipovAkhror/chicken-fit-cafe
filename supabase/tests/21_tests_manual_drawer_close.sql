@@ -8,7 +8,8 @@ declare
   latest_receipt uuid := gen_random_uuid();
   stale_id uuid := gen_random_uuid();
   close_id uuid := gen_random_uuid();
-  paid_at timestamptz := least(now() - interval '5 days', (select min(opened_at) - interval '1 day' from public.shifts));
+  test_day date := public._business_date(least(now() - interval '5 days', (select min(opened_at) - interval '1 day' from public.shifts)));
+  paid_at timestamptz := (test_day + time '18:00') at time zone 'Asia/Samarkand';
   final_close_at timestamptz := paid_at + interval '1 second';
   payment jsonb;
   close_request jsonb;

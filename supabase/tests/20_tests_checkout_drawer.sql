@@ -8,7 +8,8 @@ declare
   late_receipt uuid := gen_random_uuid();
   payment_mutation uuid := gen_random_uuid();
   conflict_mutation uuid := gen_random_uuid();
-  cutoff timestamptz := least(now() - interval '5 days', (select min(opened_at) - interval '1 day' from public.shifts));
+  test_day date := public._business_date(least(now() - interval '5 days', (select min(opened_at) - interval '1 day' from public.shifts)));
+  cutoff timestamptz := (test_day + time '18:00') at time zone 'Asia/Samarkand';
   draft jsonb;
   payment jsonb;
   result jsonb;

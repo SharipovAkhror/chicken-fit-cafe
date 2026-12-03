@@ -99,12 +99,18 @@ declare
   report jsonb;
   result jsonb;
   cutoff timestamptz;
+  local_now timestamp := now() at time zone 'Asia/Samarkand';
+  opens_at timestamptz := greatest(
+    now() - interval '1 hour',
+    (local_now::date + case when local_now::time >= time '23:00' then time '23:00' else time '00:00' end)
+      at time zone 'Asia/Samarkand'
+  );
 begin
   perform public.pos_apply_mutation(token, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', drawer, 'openedAt', now() - interval '1 hour', 'initialCash', 10000, 'status', 'open'));
+    jsonb_build_object('id', drawer, 'openedAt', opens_at, 'initialCash', 10000, 'status', 'open'));
   sale := jsonb_build_object('id', receipt, 'number', '191', 'type', 'takeaway',
-    'createdAt', now() - interval '30 minutes', 'status', 'completed', 'paymentStatus', 'paid',
-    'paymentMethod', 'cash', 'paidAt', now() - interval '20 minutes',
+    'createdAt', opens_at, 'status', 'completed', 'paymentStatus', 'paid',
+    'paymentMethod', 'cash', 'paidAt', greatest(opens_at, now() - interval '20 minutes'),
     'items', jsonb_build_array(jsonb_build_object('id', 'tea', 'name', 'Чай', 'qty', 1, 'price', 30000)),
     'subtotal', 30000, 'total', 30000);
   perform public.pos_apply_mutation(token, gen_random_uuid(), 'order.upsert', sale);

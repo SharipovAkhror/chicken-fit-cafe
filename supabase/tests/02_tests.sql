@@ -49,10 +49,13 @@ do $$ declare
   tok text := current_setting('t.token'); ktok text := current_setting('t.ktoken');
   sid uuid := 'aaaaaaaa-0000-4000-8000-000000000001'; oid uuid := 'bbbbbbbb-0000-4000-8000-000000000001';
   m1 uuid := gen_random_uuid(); r jsonb; s jsonb;
+  -- Keep the receipt inside a daytime drawer even when the suite runs after 23:00.
+  paid_at timestamptz := ((public._business_date(now()) - 1) + time '18:00') at time zone 'Asia/Samarkand';
 begin
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', sid, 'openedAt', now() - interval '1 hour', 'initialCash', 100000, 'cashierName', 'Кассир 1'));
+    jsonb_build_object('id', sid, 'openedAt', paid_at - interval '1 hour', 'initialCash', 100000, 'cashierName', 'Кассир 1'));
   r := jsonb_build_object('id', oid, 'number', '#001', 'type', 'dine_in', 'tableId', '3', 'status', 'sent',
+       'createdAt', paid_at - interval '10 minutes',
        'shiftId', sid, 'total', 46000, 'subtotal', 46000, 'cashierName', 'Кассир 1',
        'items', jsonb_build_array(
           jsonb_build_object('id','strips-5','name','Стрипсы, 5 шт','price',38000,'qty',1,'isKitchen',true),
@@ -66,8 +69,8 @@ begin
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'order.upsert', r);
   -- оплата
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'order.upsert',
-     r || jsonb_build_object('paymentStatus','paid','paymentMethod','cash','paidAt', now(), 'cashReceived', 50000, 'changeAmount', 4000));
-  perform set_config('t.paid_day', public._business_date(now())::text, false);
+     r || jsonb_build_object('paymentStatus','paid','paymentMethod','cash','paidAt', paid_at, 'cashReceived', 50000, 'changeAmount', 4000));
+  perform set_config('t.paid_day', public._business_date(paid_at)::text, false);
   reset role;
   if (select status from public.orders where id = oid) <> 'cooking' then raise exception 'FAIL: status regressed'; end if;
   if (select count(*) from public.order_items where order_id = oid) <> 2 then raise exception 'FAIL: items'; end if;
@@ -77,7 +80,7 @@ begin
   set role anon;
   -- закрытие смены -> z_snapshot с серверными итогами
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', sid, 'status', 'closed', 'closedAt', now() + interval '1 second', 'countedCash', 146000));
+    jsonb_build_object('id', sid, 'status', 'closed', 'closedAt', paid_at + interval '1 minute', 'countedCash', 146000));
   s := public.report_shift(tok, sid);
   if (s->>'total_revenue')::int <> 46000 or (s->>'cash_revenue')::int <> 46000 or (s->>'expected_cash')::int <> 146000
      then raise exception 'FAIL: shift summary %', s; end if;
