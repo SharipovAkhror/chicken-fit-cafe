@@ -204,12 +204,9 @@ async function run() {
     // заказ
     await page.nav('Столы')
     await page.getByRole('button', { name: /^Стол 1,/ }).click()
-    const pickGarnishIfAsked = async () => {
-      const dlg = page.getByRole('dialog')
-      if (await dlg.count()) await dlg.getByRole('button', { name: 'Пюре + Рис' }).first().click()
-    }
-    await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
-    await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
+    const borscht = page.getByRole('button', { name: /^Борщ домашний,/ })
+    await borscht.click()
+    await borscht.click()
     if (vp.tag === 'pos-1366') {
       // смесь гарниров: полпорции, Пюре + Рис + Гречка, Пюре +10%
       await page.getByRole('tab', { name: /Гарниры/ }).click()
@@ -371,7 +368,7 @@ async function run() {
       // как на проде: «С собой» → блюдо → сразу «Оплатить» (без «Кухня»), чек выключен
       await page.nav('Столы')
       await page.getByRole('button', { name: 'С собой' }).click()
-      await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
+      await borscht.click()
       const printedBefore = await page.evaluate(() => window.__printed || 0)
       await page.getByRole('button', { name: 'Оплатить' }).click()
       check('кухонные блюда явно помечены как неотправленные, быстрая оплата сохраняется',
@@ -386,7 +383,7 @@ async function run() {
 
       await page.getByRole('button', { name: 'Стол 1, свободен', exact: true }).click()
       await page.getByLabel('Поиск блюда').fill('борщ')
-      await page.locator('.pcard').first().click()
+      await borscht.click()
       const pay = page.getByRole('button', { name: /^Оплатить/ })
       await pay.click()
       const checkout = page.getByRole('dialog', { name: /^Оплата/ })
@@ -418,7 +415,7 @@ async function run() {
       // v3 столы: пречек → «Счёт выдан», объединение, отмена с причиной (аудит)
       const fill = async (n) => {
         await page.getByRole('button', { name: new RegExp(`^Стол ${n},`) }).click()
-        await page.getByRole('button', { name: /^Борщ домашний,/ }).click()
+        await borscht.click()
         await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
         await page.getByRole('button', { name: new RegExp(`^Стол ${n}, занят`) }).waitFor()
       }
@@ -455,7 +452,7 @@ async function run() {
       await page.getByRole('dialog').getByRole('button', { name: 'Да, возобновить', exact: true }).click()
       await page.getByText('Ранее оплачено').waitFor()
       check('возобновление: pos_reopen_order с причиной, касса показывает «Ранее оплачено»', st.reopens?.[0]?.p_reason === 'Добавить позиции')
-      await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
+      await borscht.click()
       await page.getByRole('button', { name: 'Оплатить' }).click()
       await page.screenshot({ path: `${OUT}/pos-1366-28-reopen-pay.png` })
       check('окно оплаты возобновлённого заказа: «К доплате»', await page.getByRole('dialog').getByText('К доплате').count() === 1)
