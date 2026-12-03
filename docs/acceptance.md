@@ -6,7 +6,9 @@
 git clone --branch erp/morning-review https://github.com/SharipovAkhror/chicken-fit-cafe.git
 ```
 
-Рабочая касса выпускается из `main`. Текущий кандидат и точка входа в новой сессии — `erp/morning-review`. Короткое поручение: «Chicken Fit, ветка `erp/morning-review`. Прочитай `AGENTS.md` и начало `docs/acceptance.md`. Возьми следующий доступный пункт и зафиксируй результат проверки». Критерии и решения хранятся здесь и в GitHub Issues, результаты прогонов — в Actions и [статусе](status.md).
+Рабочая касса выпускается из `main`. Текущий кандидат и точка входа в новой сессии — `erp/morning-review`. Критерии и решения хранятся здесь и в GitHub Issues, результаты прогонов — в Actions и [статусе](status.md). Кандидат собран в [черновом PR #30](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/30).
+
+> Chicken Fit, ветка `erp/morning-review`. Прочитай `AGENTS.md` и начало `docs/acceptance.md`. Возьми следующий доступный пункт и зафиксируй результат проверки.
 
 | Порядок | Задача | Условие завершения |
 | --- | --- | --- |

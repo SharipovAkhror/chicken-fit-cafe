@@ -418,7 +418,7 @@ async function run() {
       // v3 столы: пречек → «Счёт выдан», объединение, отмена с причиной (аудит)
       const fill = async (n) => {
         await page.getByRole('button', { name: new RegExp(`^Стол ${n},`) }).click()
-        await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
+        await page.getByRole('button', { name: /^Борщ домашний,/ }).click()
         await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
         await page.getByRole('button', { name: new RegExp(`^Стол ${n}, занят`) }).waitFor()
       }
@@ -656,7 +656,9 @@ async function run() {
     await page.screenshot({ path: `${OUT}/tab-1180-02-tables.png` })
     await page.evaluate(() => { window.print = () => {} })
     await page.getByRole('button', { name: /^Стол 1,/ }).click()
-    for (let i = 0; i < 2; i++) { await page.locator('.pcard').first().click(); await page.waitForTimeout(150); const dlg = page.getByRole('dialog'); if (await dlg.count()) await dlg.getByRole('button', { name: 'Пюре + Рис' }).first().click() }
+    const dish = page.getByRole('button', { name: /^Борщ домашний,/ })
+    await dish.click()
+    await dish.click()
     await page.screenshot({ path: `${OUT}/tab-1180-03-order.png` })
     await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
     await page.getByRole('button', { name: /^Стол 1, занят/ }).waitFor()
