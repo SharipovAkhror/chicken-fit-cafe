@@ -3,6 +3,9 @@ on:
   push:
     branches: [main, 'ux/**', 'feat/**', 'fix/**', 'erp/**']
   pull_request:
+concurrency:
+  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 jobs:
   check:
     name: lint · types · unit · build
@@ -60,3 +63,41 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v4
         with: { name: e2e-shots, path: /tmp/shots, retention-days: 7 }
+  e2e-postgres:
+    name: e2e delivery and till (Postgres 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      CHICKENFIT_PREVIEW_PG_PORT: '5432'
+      CHICKENFIT_PREVIEW_PG_PASSWORD: postgres
+      BASE: http://127.0.0.1:3110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Verify delivery and register against isolated PostgreSQL
+        run: |
+          npm run preview:local -- --isolated > "$RUNNER_TEMP/chicken-fit-preview.log" 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -sf "$BASE/pos" > /dev/null; then
+              npm run check:access -- --isolated
+              npm run test:e2e:postgres
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/chicken-fit-preview.log"
+          exit 1
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-preview-log
+          path: ${{ runner.temp }}/chicken-fit-preview.log
