@@ -28,18 +28,19 @@ export function BackupView({ r, embedded = false }: { r: RescueView | null; embe
           if (!f) return
           try {
             const res = await restoreBackup(db, JSON.parse(await f.text()))
-            setMsg(`Загружено: снимков старой кассы ${res.snapshots.length}, заказов ${res.orders}. Импорт пойдёт автоматически.`)
+            setMsg(`Из файла добавлено: заказов ${res.orders}, смен ${res.shifts}, товаров ${res.menu}, операций в очереди ${res.queued}, снимков старой кассы ${res.snapshots.length}.`)
             getEngine().kick()
-          } catch (err) { setMsg(`Ошибка: ${(err as Error).message}`) }
+          } catch (err) { setMsg(`Ошибка: ${(err as Error).message}`) } finally { e.target.value = '' }
         }} />
       </div>
-      {msg && <div className="banner banner-info">{msg}</div>}
+      {msg && <div className="banner banner-info" role="status">{msg}</div>}
       {!r ? <p className="muted">Данных старой версии на этом устройстве не найдено.</p> : (
         <div className="panel p-4 grid gap-2">
           <div>Снимок старой кассы: <code>{r.sha.slice(0, 12)}</code> · на сервере: <strong>{r.uploaded ? 'да' : 'нет'}</strong>{r.uploadError ? ` (${r.uploadError})` : ''}</div>
           {r.report && (
             <>
               <div>Заказов: <strong>{r.report.ordersTotal}</strong> (из основного списка {r.report.ordersFromMainKey}{r.report.mainKeyAtCap ? ' — достигнут лимит 500' : ''}, восстановлено из очереди {r.report.ordersOnlyInOutbox}); смен: {r.report.shifts}; период: {r.report.dateFrom} — {r.report.dateTo}</div>
+              {!!r.report.menuOnlyInOutbox && <div>Товаров найдено только в старой очереди: <strong>{r.report.menuOnlyInOutbox}</strong></div>}
               {r.report.draftsLinked.length > 0 && <div className="banner banner-warn">Черновики столов, привязанные к заказам (проверьте вручную): {r.report.draftsLinked.map((d) => d.key).join(', ')}</div>}
               {r.report.errors.length > 0 && <div className="banner banner-warn">{r.report.errors.join('; ')}</div>}
               <div>Сверка с сервером: {r.verify ? (r.verify.ok ? <strong style={{ color: 'var(--success)' }}>совпадает</strong> : `ожидает (${r.verify.pendingLegacy} в очереди, расхождений по дням ${r.verify.diff.length})`) : 'ещё не выполнялась'}</div>

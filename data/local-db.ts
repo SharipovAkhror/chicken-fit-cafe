@@ -1,4 +1,5 @@
 import type { ProductKind, ProductOptions } from '@/domain/product'
+import { uuidv4 } from '@/domain/ids'
 /**
  * Локальная база устройства (IndexedDB через Dexie). Источник правды для UI на кассе:
  * всё пишется сюда сразу, на сервер уходит через outbox.
@@ -35,7 +36,7 @@ export type CategoryRow = { id: string; titleRu: string; titleUz?: string | null
 export type TableRow = { id: string; label: string; zone: string; seats: number | null; sortOrder: number }
 
 export type MutationKind =
-  | 'order.upsert' | 'order.set_status' | 'order.cancel' | 'shift.upsert' | 'menu.upsert' | 'table.upsert'
+  | 'order.upsert' | 'order.set_status' | 'order.cancel' | 'order.merge' | 'shift.upsert' | 'menu.upsert' | 'table.upsert'
   | 'legacy.order' | 'legacy.shift' | 'legacy.menu'
 
 export type OutboxRow = {
@@ -44,6 +45,8 @@ export type OutboxRow = {
   kind: MutationKind
   entityId: string
   payload: Record<string, unknown>
+  /** The till's selected payment shift. The queued payload can still name the original shift. */
+  paymentShiftId?: string
   createdAt: string
   attempts: number
   nextAttemptAt: number
@@ -65,6 +68,8 @@ export type RescueRow = {
 }
 
 export type KvRow = { key: string; value: unknown }
+
+export const PULL_CURSOR_KEY = 'lastPullV3'
 
 export class LocalDb extends Dexie {
   kv!: Table<KvRow, string>
@@ -97,6 +102,8 @@ export function getDb(): LocalDb {
   return _db
 }
 
+export const deliveryInboxKey = (staffId: string) => `delivery-inbox:${staffId}`
+
 export async function kvGet<T>(db: LocalDb, key: string): Promise<T | undefined> {
   return (await db.kv.get(key))?.value as T | undefined
 }
@@ -106,10 +113,11 @@ export async function kvSet(db: LocalDb, key: string, value: unknown): Promise<v
 
 /** Идентификатор устройства: стабилен для браузера (IndexedDB), без localStorage. */
 export async function getDeviceId(db: LocalDb): Promise<string> {
-  const existing = await kvGet<string>(db, 'deviceId')
-  if (existing) return existing
-  const { uuidv4 } = await import('@/domain/ids')
-  const id = uuidv4()
-  await kvSet(db, 'deviceId', id)
-  return id
+  return db.transaction('rw', db.kv, async () => {
+    const existing = await kvGet<string>(db, 'deviceId')
+    if (existing) return existing
+    const id = uuidv4()
+    await kvSet(db, 'deviceId', id)
+    return id
+  })
 }

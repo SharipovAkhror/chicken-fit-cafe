@@ -1,29 +1,38 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import type { LocalDb } from '@/data/local-db'
-import { ArrowLeft, ArrowRightLeft, Ban, CheckCircle2, ChefHat, Clock3, Flame, HandPlatter, Minus, MoreHorizontal, Plus, PlusCircle, Printer, ReceiptText, RotateCcw, Search, ShoppingBasket, StickyNote, X } from 'lucide-react'
+import { hasPendingMerge } from '@/data/outbox'
+import { ArrowLeft, ArrowRightLeft, Ban, CheckCircle2, ChefHat, Clock3, Coffee, Flame, HandPlatter, LayoutGrid, Minus, MoreHorizontal, Plus, Printer, ReceiptText, RotateCcw, Salad, Search, ShoppingBasket, Soup, StickyNote, Truck, Utensils, Wallet, Wheat, X } from 'lucide-react'
 import { addItem, baseName, cartCount, gramsOf, isPriceOverridden, lineTotal, setQty, updateLine } from '@/domain/cart'
 import { PAYMENT_LABEL, TYPE_LABEL, amountDue, displayStatus, isActive, isClosed, prepaidOf, type Order, type PaymentMethod } from '@/domain/order'
 import { formatUZS } from '@/domain/money'
 import { kindOf, optionsOf, hasOptions, pricePerKgOf, type ProductOptions } from '@/domain/product'
 import { PORTION, portionOf, type PortionSize } from '@/domain/garnish'
 import type { MenuItemRow } from '@/data/local-db'
-import { useRuntime } from '@/features/app/runtime'
+import { useRuntime, useSyncState } from '@/features/app/runtime'
 import { Modal, Money } from './common'
 import { PaymentDialog } from './PaymentDialog'
-import { markPrecheck, pay, saveDraftLocal, saveMenuItem, saveOrder, sendToKitchen, withTotals } from './actions'
+import { markPrecheck, pay, pushOrderDraft, saveDraftLocal, saveMenuItem, saveOrder, sendToKitchen, withTotals } from './actions'
 import { printJob } from './print'
 import { useActiveOrders, useMenu, useTables } from './useData'
 import { GarnishDialog } from './GarnishDialog'
-import { NewProductTile, ProductCard } from './ProductCard'
+import { ProductCard } from './ProductCard'
 import { LinePanel, OptionsDialog, QuickProductDialog, TransferDialog, WeightAdd, type QuickProduct } from './ItemDialogs'
 import { uuidv4 } from '@/domain/ids'
 import { CancelOrderDialog, ReopenOrderDialog } from './OrderActions'
-import { TopDishes, useNow } from './Insights'
+import { useNow } from './Insights'
 import { toast } from './toast'
-import { daySales, dayOf, durationLabel, timerTone, type TopItem } from '@/domain/metrics'
+import { daySales, dayOf, durationLabel, timerTone } from '@/domain/metrics'
+import { preferredWeights } from '@/domain/weight-presets'
+import { useDeliveryHandoffs } from './DeliveryDesk'
+import './order-workspace.css'
 
 const NO_ORDERS: Order[] = []
+const deliveryClock = new Intl.DateTimeFormat('ru-RU', { timeZone: 'Asia/Samarkand', hour: '2-digit', minute: '2-digit' })
+const CATEGORY_ICONS: Record<string, typeof Flame> = {
+  chicken: Flame, breakfast: Wheat, soups: Soup, mains: Utensils, sides: HandPlatter, salads: Salad, drinks: Coffee,
+}
 
 type Pending = { kind: 'garnish' | 'portion' | 'weight' | 'options'; item: MenuItemRow } | null
 
@@ -38,11 +47,8 @@ const shortNote = (name: string, notes?: string, mix?: boolean) => {
 const draftTimers = new Map<string, { t: ReturnType<typeof setTimeout>; onNumber: (n: string) => void }>()
 async function pushDraft(db: LocalDb, id: string, onNumber?: (n: string) => void) {
   draftTimers.delete(id)
-  const stored = await db.orders.get(id)
-  if (!stored?.dirty || stored.paymentStatus === 'paid' || stored.status === 'cancelled') return // уже сохранён явным действием
-  if (!stored.items.length && !stored.number) return
-  const saved = await saveOrder(db, stored)
-  onNumber?.(saved.number)
+  const saved = await pushOrderDraft(db, id)
+  if (saved) onNumber?.(saved.number)
 }
 function scheduleDraftPush(db: LocalDb, id: string, onNumber: (n: string) => void) {
   const prev = draftTimers.get(id)
@@ -56,14 +62,23 @@ function flushDraftPush(db: LocalDb, id: string) {
   void pushDraft(db, id)
 }
 
-export function OrderView({ initial, onBack, compact, wide = false }: { initial: Order; onBack: (notice?: string) => void; compact: boolean; wide?: boolean }) {
+export function OrderView({ initial, onBack, compact }: { initial: Order; onBack: (notice?: string) => void; compact: boolean }) {
   const { db, session } = useRuntime()
   const menu = useMenu()
   const tables = useTables()
   const active = useActiveOrders() ?? NO_ORDERS
   const [order, setOrder] = useState<Order>(initial)
-  const [catSel, setCat] = useState<string | null>(null)
-  const cat = catSel ?? menu?.categories[0]?.id ?? null
+  const { online } = useSyncState()
+  const handoffs = useDeliveryHandoffs(order.type === 'delivery')
+  const handoff = handoffs?.find((row) => row.order_id === order.id)
+  const handoffQueued = useLiveQuery(
+    () => order.type === 'delivery' ? db.outbox.where('entityId').equals(order.id).filter((row) => row.payload.deliveryHandoff === true).first() : undefined,
+    [db, order.id, order.type],
+  )
+  const [sendingHandoff, setSendingHandoff] = useState(false)
+  const [handoffError, setHandoffError] = useState<string | null>(null)
+  const pendingMerge = useLiveQuery(() => hasPendingMerge(db, order.id), [db, order.id], false)
+  const [cat, setCat] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [paying, setPaying] = useState(false)
   const [lineIdx, setLineIdx] = useState<number | null>(null)
@@ -74,10 +89,13 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   const [dialog, setDialog] = useState<'cancel' | 'new' | 'transfer' | 'reopen' | null>(null)
   const [moreOpen, setMoreOpen] = useState(false)
   const [sheet, setSheet] = useState(false)
-  // последнее добавленное блюдо: карточка мигает и показывает «+1», итог «подпрыгивает»
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  // Последнее добавленное блюдо подсвечивается на карточке.
   const [pulse, setPulse] = useState<{ id: string; n: number } | null>(null)
   const now = useNow(30000)
-  const listEnd = useRef<HTMLLIElement>(null)
+  const lineList = useRef<HTMLUListElement>(null)
+  const productGrid = useRef<HTMLDivElement>(null)
   const locked = order.paymentStatus === 'paid' || order.status === 'cancelled'
   const wItem = pending?.kind === 'weight' ? pending.item : null
   const wPpk = wItem ? pricePerKgOf(wItem) : 0
@@ -87,11 +105,15 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
 
 
   const itemCount = order.items.length
-  useEffect(() => { listEnd.current?.scrollIntoView({ block: 'nearest' }) }, [itemCount])
+  useEffect(() => {
+    const list = lineList.current
+    if (list && itemCount) list.scrollTop = list.scrollHeight
+  }, [itemCount, sheet])
 
   const orderRef = useRef(order)
   useEffect(() => { orderRef.current = order }, [order])
   const update = (o: Order) => {
+    if (sending) return
     // позиции изменились после выданного счёта — отметка «Счёт выдан» снимается (на сервере тоже, precheckAt: null)
     if (o.precheckAt && o.items !== order.items) o = { ...o, precheckAt: null }
     setOrder(o)
@@ -101,6 +123,16 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   // и другие телефоны не видели занятый стол/новые позиции). Явные действия (кухня, оплата) сохраняют сразу.
   const orderId = order.id
   useEffect(() => () => flushDraftPush(db, orderId), [db, orderId])
+  const mergeSeen = useRef(false)
+  useEffect(() => {
+    if (pendingMerge) { mergeSeen.current = true; return }
+    if (!mergeSeen.current) return
+    mergeSeen.current = false
+    void db.orders.get(orderId).then((saved) => {
+      if (saved) setOrder(saved)
+      else onBack()
+    })
+  }, [db, orderId, pendingMerge, onBack])
   const flash = (m: string) => toast(m, 'info')
   const add = (it: Parameters<typeof addItem>[1]) => {
     update(withTotals(order, addItem(order.items, it)))
@@ -108,11 +140,28 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   }
 
   const needle = q.trim().toLowerCase()
-  const items = useMemo(() => (menu?.items ?? []).filter((i) => (needle ? i.nameRu.toLowerCase().includes(needle) : i.categoryId === cat)), [menu, cat, needle])
-  // хиты сегодня (топ-5 по количеству) — из тех же локальных заказов, что и экран «Зал»
   const top = useMemo(() => daySales(active, dayOf(new Date(now).toISOString())).top, [active, now])
   const hitById = useMemo(() => new Map(top.map((t) => [t.id, t.qty])), [top])
-  const pickTop = (t: TopItem) => { const m = menu?.items.find((x) => x.id === t.id); if (m && m.available) onProduct(m) }
+  const items = useMemo(() => (menu?.items ?? []).filter((i) => (needle ? i.nameRu.toLowerCase().includes(needle) : !cat || i.categoryId === cat)), [menu, cat, needle])
+  const productGroups = useMemo(() => {
+    if (needle || cat || !menu) return [{ id: '', title: '', items }]
+    const titles = new Map(menu.categories.map((c) => [c.id, c.titleRu]))
+    const byId = new Map(items.filter((item) => item.available).map((item) => [item.id, item]))
+    const frequent = top.slice(0, 5).flatMap(({ id }) => byId.get(id) ?? []).slice(0, 3)
+    const frequentIds = new Set(frequent.map((item) => item.id))
+    const groups = new Map<string, MenuItemRow[]>()
+    for (const item of items) {
+      if (frequentIds.has(item.id)) continue
+      const key = item.categoryId && titles.has(item.categoryId) ? item.categoryId : ''
+      const group = groups.get(key) ?? []
+      group.push(item)
+      groups.set(key, group)
+    }
+    const ordered = [...menu.categories.map((c) => c.id), ''].flatMap((id) => groups.has(id)
+      ? [{ id, title: titles.get(id) ?? 'Без категории', items: groups.get(id)! }] : [])
+    return frequent.length ? [{ id: 'frequent-sales', title: 'Часто заказывают сегодня', items: frequent }, ...ordered] : ordered
+  }, [cat, items, menu, needle, top])
+  useEffect(() => { if (productGrid.current) productGrid.current.scrollTop = 0 }, [cat, needle])
   const qtyById = useMemo(() => {
     const m = new Map<string, number>()
     for (const l of order.items) m.set(l.id, (m.get(l.id) ?? 0) + (l.weightKg ? 1 : l.qty))
@@ -121,7 +170,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
 
   /** Нажатие на карточку: тип товара определяет, нужен ли диалог. Обычная позиция — сразу в чек. */
   const onProduct = (m: MenuItemRow) => {
-    if (locked) return
+    if (locked || sending) return
     const k = kindOf(m)
     if (k === 'weighted') return setPending({ kind: 'weight', item: m })
     if (k === 'side_mix') return setPending({ kind: 'portion', item: m })
@@ -146,11 +195,39 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   const catList = (menu?.categories ?? []).map((c) => ({ id: c.id, title: c.titleRu }))
 
   const toKitchen = async () => {
-    const saved = await sendToKitchen(db, order)
-    setOrder(saved)
-    if (saved.items.some((i) => i.isKitchen)) printJob({ kind: 'kitchen', order: saved, tableLabel })
-    // как в v1: после отправки на кухню — обратно к столам
-    setTimeout(() => onBack(), 400)
+    if (sendingRef.current) return
+    sendingRef.current = true
+    setSending(true)
+    try {
+      const saved = await sendToKitchen(db, order)
+      setOrder(saved)
+      printJob({ kind: 'kitchen', order: saved, tableLabel })
+      setTimeout(() => onBack(`Заказ №${saved.number} сохранён для кухни`), 400)
+    } catch {
+      sendingRef.current = false
+      setSending(false)
+      toast('Не удалось сохранить заказ для кухни. Проверьте заказ и повторите.', 'warn')
+    }
+  }
+  const handToTill = async () => {
+    if (sendingHandoff || handoffQueued || handoff) return
+    const phone = (order.customerPhone ?? '').replace(/\D/g, '')
+    if (!order.items.length || !order.deliveryAddress?.trim() || phone.length < 7 || phone.length > 15) {
+      setHandoffError('Добавьте блюдо, адрес и телефон из 7–15 цифр.')
+      return
+    }
+    setHandoffError(null)
+    setSendingHandoff(true)
+    try {
+      const draft = draftTimers.get(order.id)
+      if (draft) clearTimeout(draft.t)
+      draftTimers.delete(order.id)
+      setOrder(await saveOrder(db, order, { deliveryHandoff: true }))
+    } catch {
+      setHandoffError('Не удалось записать доставку. Откройте заказ заново и повторите.')
+    } finally {
+      setSendingHandoff(false)
+    }
   }
   const precheck = async () => {
     const saved = await markPrecheck(db, order)
@@ -158,16 +235,17 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
     printJob({ kind: 'precheck', order: saved, tableLabel })
     flash('Счёт напечатан')
   }
-  const onPaid = async (m: PaymentMethod, cash: number | null, print: { receipt: boolean; kitchen: boolean }) => {
+  const onPaid = async (m: PaymentMethod, cash: number | null, print: { receipt: boolean; kitchen: boolean }, sendKitchen: boolean) => {
     // возобновлённый: «получено» — это доплата; в заказ пишем полную сумму (ранее принятое + сейчас), сдача не меняется
-    const saved = await pay(db, order, m, cash === null ? null : cash + prepaidOf(order))
+    const saved = await pay(db, order, m, cash === null ? null : cash + prepaidOf(order), sendKitchen)
     setPaying(false)
     setOrder(saved)
     // печать — только то, что выбрал кассир: по умолчанию чек гостю; бегунок на кухню — если включён
     if (print.receipt) printJob({ kind: 'receipt', order: saved, tableLabel })
     if (print.kitchen && saved.items.some((i) => i.isKitchen)) printJob({ kind: 'kitchen', order: saved, tableLabel })
     const where = saved.type === 'dine_in' ? ` · ${tableLabel ?? `Стол ${saved.tableId}`} свободен` : ''
-    setTimeout(() => onBack(`Заказ №${saved.number} оплачен и закрыт${where}`), print.receipt || print.kitchen ? 800 : 300)
+    const sent = sendKitchen && saved.status === 'sent' ? ' · сохранён для кухни' : ''
+    setTimeout(() => onBack(`Заказ №${saved.number} оплачен и закрыт${where}${sent}`), print.receipt || print.kitchen ? 800 : 300)
   }
   const transfer = async (tableId: string) => {
     const moved = { ...order, tableId }
@@ -195,48 +273,55 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
 
   const due = amountDue(order)
   const prepaid = prepaidOf(order)
+  const hasKitchen = order.items.some((i) => i.isKitchen)
+  const kitchenFirst = order.type === 'dine_in' && hasKitchen && order.status === 'open'
   const canReopen = isClosed(order) && !!order.number && session?.staff.role !== 'kitchen'
+  if (pendingMerge) return (
+    <div className="page grid gap-3">
+      <p className="banner banner-warn" role="status">Объединение счетов синхронизируется. Заказ обновится после ответа сервера.</p>
+      <button className="btn justify-self-start" onClick={() => onBack()}>К столам</button>
+    </div>
+  )
   const ticket = (
-    <aside className="ticket panel flex flex-col relative" style={{ width: compact ? '100%' : wide ? 420 : 380, height: '100%', borderRadius: compact ? 0 : undefined }}>
-      <div className="ticket-head p-3 flex items-center justify-between gap-2">
+    <aside className="ticket panel flex flex-col relative" aria-label="Текущий заказ" data-compact={compact || undefined} aria-busy={sending}>
+      <div className="ticket-head flex items-center justify-between gap-2">
         {compact && <button className="btn" onClick={() => setSheet(false)} aria-label="К меню"><ArrowLeft size={18} /></button>}
         <div className="flex-1 min-w-0">
-          <div className="ticket-title truncate">{title}{order.number && <span className="muted"> · №{order.number}</span>}</div>
+          <h2 className="ticket-title truncate">{compact ? title : 'Заказ'}{order.number && <span className="muted"> №{order.number}</span>}</h2>
           <div className="ticket-chips">
-            {!order.number ? <span className="tchip" data-state="free">Новый заказ</span>
-              : isClosed(order) ? <span className="tchip" data-state="paid"><CheckCircle2 size={14} aria-hidden />Оплачен{order.paymentMethod ? ` · ${PAYMENT_LABEL[order.paymentMethod]}` : ''}</span>
-              : order.precheckAt && !locked ? <span className="tchip" data-state="billed"><ReceiptText size={14} aria-hidden />Счёт выдан</span>
-              : <span className="tchip" data-state="busy">{displayStatus(order)}</span>}
+            {isClosed(order) ? <span className="tchip" data-state="paid"><CheckCircle2 size={14} aria-hidden />Оплачен{order.paymentMethod ? ` · ${PAYMENT_LABEL[order.paymentMethod]}` : ''}</span>
+              : order.status !== 'open' ? <span className="tchip" data-state={order.status === 'cancelled' ? 'busy' : 'billed'}><ChefHat size={14} aria-hidden />{displayStatus(order)}</span>
+              : hasKitchen && <span className="tchip" data-state="busy"><ChefHat size={14} aria-hidden />Ожидает отправки</span>}
+            {order.precheckAt && !locked && <span className="tchip" data-state="billed"><ReceiptText size={14} aria-hidden />Счёт выдан</span>}
             {order.number && !locked && (() => { const m = Math.max(0, Math.floor((now - Date.parse(order.createdAt)) / 60000)); return <span className="tmini" data-tone={timerTone(m)}><Clock3 size={14} aria-hidden />{durationLabel(m)}</span> })()}
             {order.items.length > 0 && <span key={cartCount(order.items)} className="tmini tmini-count" aria-label={`В заказе ${cartCount(order.items)} шт`}><ShoppingBasket size={14} aria-hidden />{cartCount(order.items)} шт</span>}
           </div>
         </div>
         {!locked && (
-          <button className="btn btn-ghost" aria-label="Ещё" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><MoreHorizontal size={22} /></button>
+          <button className="btn btn-ghost btn-icon" disabled={sending} aria-label="Действия с заказом" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><MoreHorizontal size={22} /></button>
         )}
         {moreOpen && (
-          <div className="panel menu-pop" role="menu" onClick={() => setMoreOpen(false)}>
+          <div className="panel menu-pop" role="menu" aria-label="Действия с заказом" onClick={() => setMoreOpen(false)}>
             {order.type === 'dine_in' && <button role="menuitem" onClick={() => setDialog('transfer')}><ArrowRightLeft size={18} />Перенести на другой стол</button>}
-            <button role="menuitem" onClick={() => setDialog('new')}><PlusCircle size={18} />Новое блюдо / своя позиция</button>
+            <button role="menuitem" onClick={() => setDialog('new')}><Plus size={18} />Своя позиция</button>
             {order.paymentStatus === 'unpaid' && (order.number || order.items.length > 0) && <button role="menuitem" className="danger" onClick={() => setDialog('cancel')}><Ban size={18} />{order.number ? 'Отменить заказ…' : 'Очистить заказ'}</button>}
           </div>
         )}
       </div>
-      {order.type === 'delivery' && !locked && (
-        <div className="p-3 grid gap-2" style={{ borderBottom: '1px solid var(--border)' }}>
-          <input className="input" inputMode="tel" placeholder="Телефон" value={order.customerPhone ?? ''} onChange={(e) => update({ ...order, customerPhone: e.target.value })} />
-          <input className="input" placeholder="Адрес" value={order.deliveryAddress ?? ''} onChange={(e) => update({ ...order, deliveryAddress: e.target.value })} />
-          <input className="input" inputMode="numeric" placeholder="Стоимость доставки" value={order.deliveryFee || ''}
-            onChange={(e) => update(withTotals(order, order.items, order.discountPercent, 0, Number(e.target.value.replace(/\D/g, '')) || 0))} />
-        </div>
-      )}
-      <LineList className="flex-1 overflow-auto px-2" aria-label="Позиции заказа">
+      {order.type === 'delivery' && <div className="delivery-contact">
+        {locked ? <p>{[order.deliveryAddress, order.customerPhone].filter(Boolean).join(' · ') || 'Контакты не указаны'}</p> : <>
+          <label className="field-label">Адрес<input className="input" autoComplete="off" value={order.deliveryAddress ?? ''} onChange={(e) => update({ ...order, deliveryAddress: e.target.value })} /></label>
+          <label className="field-label">Телефон<input className="input" type="tel" autoComplete="off" value={order.customerPhone ?? ''} onChange={(e) => update({ ...order, customerPhone: e.target.value })} /></label>
+          <label className="field-label">Доставка, сум<input className="input" inputMode="numeric" value={order.deliveryFee || ''}
+            onChange={(e) => update(withTotals(order, order.items, order.discountPercent, 0, Number(e.target.value.replace(/\D/g, '')) || 0))} /></label>
+        </>}
+      </div>}
+      <LineList ref={lineList} className="ticket-list flex-1 overflow-auto px-2" aria-label="Позиции заказа">
         {order.items.length === 0 && (
           <li className="ticket-empty">
-            <span className="empty-ico empty-ico-lg"><HandPlatter size={30} aria-hidden /></span>
-            <b>Чек пока пуст</b>
-            <span className="muted">Нажмите на блюдо — оно сразу появится здесь</span>
-            {!wide && !locked && top.length > 0 && <TopDishes top={top} onPick={pickTop} title="Хиты сегодня — нажмите, чтобы добавить" compact />}
+            <span className="empty-ico"><ShoppingBasket size={24} aria-hidden /></span>
+            <b>Заказ пока пуст</b>
+            {!locked && <span className="muted">Выберите блюдо в меню, чтобы добавить его в заказ.</span>}
           </li>
         )}
         {order.items.map((it, idx) => {
@@ -246,7 +331,7 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
           return (
             <li key={idx} className={`line${leaving === idx ? ' is-leaving' : ''}`}>
               <div className="line-row">
-                <button className="line-main" disabled={locked} aria-current={lineIdx === idx} onClick={() => setLineIdx(lineIdx === idx ? null : idx)} aria-label={`Изменить: ${it.name}`}>
+                <button className="line-main" disabled={locked || sending} aria-current={lineIdx === idx} onClick={() => setLineIdx(lineIdx === idx ? null : idx)} aria-label={`Изменить: ${it.name}`}>
                   <span className="min-w-0">
                     <span className="line-name">
                       {it.qty > 1 && !it.weightKg && (locked || compact) && <span className="line-qty">{it.qty}×</span>}{baseName(it)}
@@ -258,51 +343,60 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
                 </button>
                 {!locked && !compact && !it.weightKg && (
                   <span className="stepper" role="group" aria-label={`Количество: ${baseName(it)}`}>
-                    <button type="button" onClick={() => update(withTotals(order, setQty(order.items, idx, it.qty - 1)))} aria-label={`Меньше: ${baseName(it)}`}><Minus size={18} /></button>
+                    <button type="button" disabled={sending} onClick={() => update(withTotals(order, setQty(order.items, idx, it.qty - 1)))} aria-label={`Меньше: ${baseName(it)}`}><Minus size={18} /></button>
                     <output aria-live="polite">{it.qty}</output>
-                    <button type="button" onClick={() => update(withTotals(order, setQty(order.items, idx, it.qty + 1)))} aria-label={`Больше: ${baseName(it)}`}><Plus size={18} /></button>
+                    <button type="button" disabled={sending} onClick={() => update(withTotals(order, setQty(order.items, idx, it.qty + 1)))} aria-label={`Больше: ${baseName(it)}`}><Plus size={18} /></button>
                   </span>
                 )}
               </div>
             </li>
           )
         })}
-        {!wide && !locked && order.items.length > 0 && order.items.length <= 5 && (() => {
-          const inOrder = new Set(order.items.map((it) => it.id))
-          const more = top.filter((t) => !inOrder.has(t.id) && menu?.items.some((m) => m.id === t.id && m.available)).slice(0, 3)
-          return more.length > 0 && (
-            <li className="ticket-suggest">
-              <span className="ticket-suggest-title"><Flame size={15} aria-hidden />Часто берут сегодня</span>
-              {more.map((t) => (
-                <button key={t.id + t.name} type="button" className="ticket-suggest-row" onClick={() => pickTop(t)} aria-label={`Добавить: ${t.name}`}>
-                  <Plus size={16} aria-hidden /><span className="truncate">{t.name}</span><small>{t.qty} шт</small>
-                </button>
-              ))}
-            </li>
-          )
-        })()}
-        <li ref={listEnd} aria-hidden />
       </LineList>
       {order.notes && <div className="ticket-notes"><StickyNote size={16} aria-hidden /><span>{order.notes}</span></div>}
-      <div className="ticket-foot p-3 grid gap-2">
+      <div className="ticket-foot grid gap-2">
         {order.discountAmount > 0 && <div className="flex justify-between muted"><span>Скидка {order.discountPercent ? `${order.discountPercent}%` : ''}</span><span>−{formatUZS(order.discountAmount)}</span></div>}
         {order.deliveryFee > 0 && <div className="flex justify-between muted"><span>Доставка</span><span>{formatUZS(order.deliveryFee)}</span></div>}
-        <div className="flex justify-between items-baseline">
-          <span className="text-lg font-semibold">Итого{order.items.length > 0 && <span className="ticket-count"> · {order.items.length} поз.</span>}</span>
+        <div className="ticket-foot-total">
+          <span className="text-lg font-semibold">Итого</span>
           <span key={order.total} className="ticket-total-wrap"><Money v={order.total} className="ticket-total" /></span>
         </div>
         {prepaid > 0 && !locked && <div className="flex justify-between text-sm"><span className="muted">Ранее оплачено</span><span>{formatUZS(prepaid)} · {due >= 0 ? `к доплате ${formatUZS(due)}` : `вернуть ${formatUZS(-due)}`}</span></div>}
-        <OrderAuthorship order={order} />
+        {order.number && order.items.length > 0 && <OrderAuthorship order={order} />}
+        {handoffs && order.type === 'delivery' && (
+          <section className="delivery-handoff" aria-label="Передача на кассу">
+            {handoffError && <p role="alert" className="field-error">{handoffError}</p>}
+            {handoff?.cancelled ? <p role="status">Доставка отменена.</p> : handoff?.accepted_at ? (
+              <p role="status" className="banner banner-success"><CheckCircle2 size={18} aria-hidden />
+                {handoff.accepted_by} принял доставку в {deliveryClock.format(new Date(handoff.accepted_at))}.
+              </p>
+            ) : handoff ? (
+              <p role="status" className="banner banner-warn">
+                {handoff.sent_from_here && now - Date.parse(handoff.sent_at) >= 90_000
+                  ? 'Касса ещё не приняла доставку. Свяжитесь с кассиром.'
+                  : 'Доставка на сервере. Касса ещё не приняла её.'}
+              </p>
+            ) : handoffQueued ? (
+              <p role="status" className="banner banner-warn">{handoffQueued.blocked
+                ? 'Доставка требует проверки. Откройте «Обмен с сервером» в настройках.'
+                : online ? 'Записано на этом устройстве. Передаём на кассу…' : 'Записано на этом устройстве. Уйдёт на кассу при появлении связи.'}</p>
+            ) : !locked && <button className="btn btn-lg" disabled={sending || sendingHandoff || !order.items.length} onClick={() => void handToTill()}>
+              <Truck size={20} aria-hidden />{sendingHandoff ? 'Сохраняем…' : 'Передать на кассу'}
+            </button>}
+          </section>
+        )}
         {!locked ? (
-          <>
-            <div className="grid grid-cols-2 gap-2">
-              <button className="btn btn-lg" disabled={!order.items.length} onClick={toKitchen}><ChefHat size={20} />Кухня</button>
-              <button className="btn btn-lg" disabled={!order.items.length} onClick={precheck}><Printer size={20} />Пречек</button>
-            </div>
-            <button className="btn btn-xl btn-primary" disabled={!order.items.length} onClick={() => setPaying(true)}>
-              <span>Оплатить</span>{order.items.length > 0 && <span className="btn-xl-sum">{formatUZS(prepaid ? Math.max(0, due) : order.total)} сум</span>}
+          <div className="ticket-actions" data-kitchen-first={kitchenFirst || undefined}>
+            {hasKitchen && (
+              <button className={`btn btn-lg${kitchenFirst ? ' btn-primary' : ''}`} disabled={sending} onClick={toKitchen}>
+                <ChefHat size={20} aria-hidden />{sending ? 'Отправляем…' : order.status === 'open' ? 'Отправить на кухню' : 'Повторить отправку'}
+              </button>
+            )}
+            <button className={`btn btn-lg${kitchenFirst ? '' : ' btn-primary'}`} disabled={!order.items.length || sending} onClick={() => setPaying(true)}>
+              <Wallet size={20} aria-hidden /><span>Оплатить</span><span className="sr-only">{formatUZS(prepaid ? Math.max(0, due) : order.total)} сум</span>
             </button>
-          </>
+            <button className="btn btn-ghost ticket-precheck" disabled={!order.items.length || sending} onClick={precheck}><Printer size={18} aria-hidden />Распечатать счёт</button>
+          </div>
         ) : (
           <>
             {isClosed(order) && <div className="banner banner-success" role="status"><CheckCircle2 size={18} aria-hidden />Заказ закрыт и оплачен</div>}
@@ -317,49 +411,41 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
   )
 
   return (
-    <div className="flex h-full gap-3 p-3" style={{ minHeight: 0 }}>
-      {!compact && editLine && (
-        <section className="flex-1 flex justify-center items-start overflow-auto" style={{ minWidth: 0 }}>
-          <div className="edit-pane">{editor}</div>
-        </section>
-      )}
-      {(compact ? !sheet : !editLine) && (
-        <section className="flex-1 flex flex-col gap-3" style={{ minWidth: 0 }}>
-          <div className="flex items-center gap-2">
-            <button className="btn shrink-0" onClick={() => onBack()} aria-label="Столы"><ArrowLeft size={18} />{!compact && 'Столы'}</button>
-            <label className="relative flex-1" style={{ maxWidth: 360 }}>
-              <Search size={18} className="muted" style={{ position: 'absolute', left: 12, top: 15 }} aria-hidden />
-              <input className="input" style={{ paddingLeft: 38, paddingRight: q ? 40 : 12 }} placeholder="Поиск блюда" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск блюда" />
-              {q && <button className="btn btn-ghost" style={{ position: 'absolute', right: 0, top: 0, minHeight: 48, padding: '0 10px' }} onClick={() => setQ('')} aria-label="Очистить поиск"><X size={18} /></button>}
-            </label>
-            {!locked && <button className="btn shrink-0" onClick={() => setDialog('new')} aria-label="Новое блюдо"><Plus size={18} />{!compact && 'Новое'}</button>}
-            {compact && <span className="font-bold whitespace-nowrap">{title}</span>}
+    <div className="order-workspace" data-compact={compact || undefined}>
+      {(!compact || !sheet) && (
+        <section className="order-catalog" aria-label="Меню заказа" inert={sending}>
+          <div className="order-toolbar">
+            <button className="btn order-back" onClick={() => onBack()} aria-label="Столы" title="К столам"><ArrowLeft size={18} aria-hidden />Столы</button>
+            <h1>{title}</h1>
+            {!locked && <button className="btn btn-ghost order-quick" onClick={() => setDialog('new')} aria-label="Новое блюдо"><Plus size={19} aria-hidden /><span>Своя позиция</span></button>}
           </div>
-          {!needle && !wide && (
-            <div className="cat-wrap" role="tablist" aria-label="Категории">
-              {menu?.categories.map((c) => (
-                <button key={c.id} role="tab" aria-selected={cat === c.id} className="cat-chip" onClick={() => setCat(c.id)}>{c.titleRu}</button>
-              ))}
+          <div className="order-search">
+            <Search size={18} aria-hidden />
+            <input className="input" placeholder="Поиск блюда" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Поиск блюда" />
+            {q && <button className="btn btn-ghost btn-icon" onClick={() => setQ('')} aria-label="Очистить поиск"><X size={18} aria-hidden /></button>}
+          </div>
+          {!needle && (
+            <div className="order-categories" role="tablist" aria-label="Категории">
+              <button type="button" role="tab" aria-selected={cat === null} className="order-category" onClick={() => setCat(null)}>
+                <LayoutGrid size={20} aria-hidden /><span>Все блюда</span>
+              </button>
+              {menu?.categories.map((c) => {
+                const Icon = CATEGORY_ICONS[c.id] ?? LayoutGrid
+                return (
+                  <button key={c.id} type="button" role="tab" aria-selected={cat === c.id} className="order-category" onClick={() => setCat(c.id)}>
+                    <Icon size={20} aria-hidden /><span>{c.titleRu}</span>
+                  </button>
+                )
+              })}
             </div>
           )}
-          <div className="flex gap-3 flex-1" style={{ minHeight: 0 }}>
-          {!needle && wide && (
-            <div className="cat-col">
-            <div className="cat-rail" role="tablist" aria-label="Категории" aria-orientation="vertical">
-              {menu?.categories.map((c) => (
-                <button key={c.id} role="tab" aria-selected={cat === c.id} className="cat-rail-btn" onClick={() => setCat(c.id)}>
-                  <span>{c.titleRu}</span><span className="cat-count">{menu.items.filter((i) => i.categoryId === c.id).length}</span>
-                </button>
-              ))}
-            </div>
-            {!locked && <TopDishes top={top} onPick={pickTop} title="Хиты сегодня" compact />}
-            </div>
-          )}
-          <div className="pgrid grid gap-3 overflow-auto content-start flex-1" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${compact ? 148 : 176}px, 1fr))`, gridAutoRows: "max-content" }}>
-            {items.map((m) => <ProductCard key={m.id} item={m} qty={qtyById.get(m.id) ?? 0} onAdd={() => onProduct(m)} hit={hitById.get(m.id)} pulse={pulse?.id === m.id ? pulse.n : undefined} />)}
-            {!needle && !locked && items.length > 0 && <NewProductTile onClick={() => setDialog('new')} />}
-            {needle && items.length === 0 && <p className="muted p-4">Ничего не найдено</p>}
-          </div>
+          {needle && <h2 className="order-catalog-heading">Результаты поиска <span className="muted">{items.length}</span></h2>}
+          <div ref={productGrid} className="pgrid grid gap-3 overflow-auto content-start flex-1">
+            {productGroups.flatMap((group) => [
+              group.title && <h2 className="order-catalog-heading" key={`heading-${group.id}`}>{group.title}</h2>,
+              ...group.items.map((m) => <ProductCard key={m.id} item={m} qty={qtyById.get(m.id) ?? 0} locked={locked || sending} onAdd={() => onProduct(m)} hit={hitById.get(m.id)} pulse={pulse?.id === m.id ? pulse.n : undefined} />),
+            ])}
+            {items.length === 0 && menu && <p className="order-empty-results muted">{needle ? 'Ничего не найдено. Попробуйте другое название.' : 'В этой категории пока нет блюд.'}</p>}
           </div>
           {compact && (
             <button className="btn btn-xl btn-primary" onClick={() => setSheet(true)} disabled={!order.items.length && !order.number}>
@@ -374,12 +460,14 @@ export function OrderView({ initial, onBack, compact, wide = false }: { initial:
         <PaymentDialog order={order} prepaid={prepaid} onClose={() => setPaying(false)} onPaid={onPaid}
           onDiscount={(p) => update(withTotals(order, order.items, p))} />
       )}
-      {compact && editLine && <Modal title="Позиция" onClose={() => setLineIdx(null)}>{editor}</Modal>}
+      {editLine && <Modal title="Позиция" onClose={() => setLineIdx(null)}>{editor}</Modal>}
       {wItem && (
-        <WeightAdd name={wBase} pricePerKg={wPpk} opts={wOpts} onClose={() => setPending(null)} onAdd={(r) => {
+        <WeightAdd name={wBase} pricePerKg={wPpk} opts={wOpts}
+          presets={preferredWeights(active, wItem.id, now - 3 * 86400_000)} onClose={() => setPending(null)} onAdd={(r) => {
           const v = r.variant ? ` ${r.variant}` : ''
           const extrasNote = r.note.split(' · ').filter((x) => x && x !== r.variant).join(' · ')
-          add({ id: wItem.id, name: `${wBase}${v} ${r.grams} г`, price: r.price, originalPrice: r.price, weightKg: r.grams / 1000, pricePerKg: wPpk, listPricePerKg: wPpk, category: wItem.categoryId ?? undefined, isKitchen: wItem.isKitchen ?? true, notes: extrasNote || undefined })
+          add({ id: wItem.id, name: `${wBase}${v} ${r.grams} г`, price: r.price, originalPrice: r.price, weightKg: r.grams / 1000, weightEntry: r.weightEntry,
+            pricePerKg: wPpk, listPricePerKg: wPpk, category: wItem.categoryId ?? undefined, isKitchen: wItem.isKitchen ?? true, notes: extrasNote || undefined })
           setPending(null)
         }} />
       )}

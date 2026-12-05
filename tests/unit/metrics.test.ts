@@ -39,6 +39,10 @@ describe('показатели дня', () => {
     expect(delta(daySales(orders, '2026-10-06', now).revenue, y.revenue)).toBe(63) // до 14:00: 130 000 к 80 000
     expect(delta(10, 0)).toBeNull()
   })
+  it('сохраняет выручку чека с неизвестным способом оплаты отдельно от наличных', () => {
+    const sales = daySales([...orders, o({ total: 15000, paidAt: '2026-10-06T07:00:00Z', paymentMethod: null })], '2026-10-06')
+    expect(sales).toMatchObject({ revenue: 190000, cash: 145000, card: 30000, unspecified: 15000 })
+  })
   it('день по Самарканду, смена', () => {
     expect(dayOf('2026-10-06T19:30:00Z')).toBe('2026-10-07')
     expect(addDays('2026-10-01', -1)).toBe('2026-09-30')

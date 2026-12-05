@@ -42,6 +42,9 @@ const DEFAULT_OPTIONS: Record<string, ProductOptions> = {
 }
 
 export function kindOf(m: Row): ProductKind {
+  // Two formerly mixed sides now sell as fixed 100 g portions under the same catalog IDs.
+  if (m.id.startsWith('side-portion') && m.kind !== 'weighted' && m.unit !== 'kg'
+      && /\s\d{2,4}\s*г(?:р\.?)?$/iu.test(m.nameRu) && !/гарнир|микс/iu.test(m.nameRu)) return 'portion'
   if (m.kind) return m.kind
   if (m.unit === 'kg' || /(^|\s)кг$/i.test(m.nameRu)) return 'weighted'
   if (m.id.startsWith('side-portion')) return 'side_mix'

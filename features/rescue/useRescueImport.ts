@@ -1,10 +1,10 @@
 'use client'
-/** После входа по PIN: импорт legacy-данных (идемпотентно), сверка, выравнивание меню. */
+/** После входа по PIN: импорт legacy-данных и сверка. */
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import menu from '@/content/menu.json'
 import { useRuntime, getEngine, api } from '@/features/app/runtime'
-import { enqueueImport, reconcileMenu, uploadPending, verifyImport } from './rescue'
+import { enqueueImport, uploadPending, verifyImport } from './rescue'
 import type { ParseReport } from './parse'
 
 export type RescueView = { sha: string; report?: ParseReport; verify?: { ok: boolean; pendingLegacy: number; diff: unknown[] }; uploaded: boolean; uploadError?: string | null }
@@ -26,7 +26,6 @@ export function useRescueImport(): RescueView | null {
           getEngine().kick(50)
         }
         await getEngine().sync()
-        if (await reconcileMenu(db)) getEngine().kick(50)
         const pending = await db.outbox.filter((r) => r.kind.startsWith('legacy.')).count()
         if (pending === 0 && !latest.verifiedAt) await verifyImport(db, api, session.token, latest.sha256)
       } catch (e) {

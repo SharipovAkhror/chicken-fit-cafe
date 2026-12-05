@@ -5,10 +5,12 @@
  */
 import type { Api } from './api'
 import { ServerError } from './api'
+import { applyKitchenTickets } from './kitchen'
 import { categoryFromRow, menuFromRow, orderFromRow, shiftFromRow, tableFromRow } from './mappers'
-import { flushOutbox, pendingEntityIds } from './outbox'
-import { kvGet, kvSet, type LocalDb } from './local-db'
+import { flushOutbox, mutationEntityIds } from './outbox'
+import { deliveryInboxKey, kvGet, kvSet, PULL_CURSOR_KEY, type LocalDb } from './local-db'
 import { loadSession, saveSession } from './session'
+import { applyShiftAliases } from './shift-aliases'
 
 export type SyncState = {
   configured: boolean
@@ -18,33 +20,63 @@ export type SyncState = {
   blocked: number
   lastSyncAt: string | null
   lastError: string | null
+  orderConflict?: string
   sessionExpired: boolean
 }
 
-export async function applyPull(db: LocalDb, data: Awaited<ReturnType<Api['pull']>>): Promise<void> {
-  const pending = await pendingEntityIds(db)
-  await db.transaction('rw', [db.orders, db.shifts, db.menu, db.categories, db.diningTables, db.outbox], async () => {
-    for (const r of data.orders) {
-      if (pending.has(String(r.id))) continue
-      const local = await db.orders.get(String(r.id))
-      if (local?.dirty) continue // несохранённые правки корзины на этом устройстве
-      await db.orders.put(orderFromRow(r))
+export async function applyPull(db: LocalDb, data: Awaited<ReturnType<Api['pull']>>, full = false): Promise<boolean> {
+  const kitchen = data.staff.role === 'kitchen'
+  const updateKitchen = kitchen && (full || data.orders.length > 0)
+  const updateTill = !kitchen && Boolean(data.orders.length || data.shifts.length || data.menu.length || data.categories.length || data.shift_aliases?.length)
+  const updateDelivery = !kitchen && data.delivery_handoffs !== undefined
+  if (!updateKitchen && !updateTill && !updateDelivery && !data.tables.length) return false
+
+  return db.transaction('rw', [db.orders, db.shifts, db.menu, db.categories, db.diningTables, db.outbox, db.kv], async () => {
+    const outbox = await db.outbox.toArray()
+    const pending = new Set(outbox.flatMap(mutationEntityIds))
+    if (updateKitchen) await applyKitchenTickets(db, data.staff.id, data.orders, pending, full)
+    if (updateDelivery) {
+      const key = deliveryInboxKey(data.staff.id)
+      const previous = await kvGet(db, key)
+      if (JSON.stringify(previous) !== JSON.stringify(data.delivery_handoffs)) await kvSet(db, key, data.delivery_handoffs)
     }
-    for (const r of data.shifts) {
-      if (pending.has(String(r.id))) continue
-      await db.shifts.put(shiftFromRow(r))
+    let needsFullPull = false
+    if (updateTill) {
+      const recoveredAlias = data.shift_aliases?.length ? await applyShiftAliases(db, data.shift_aliases) : false
+      needsFullPull = recoveredAlias && !full
+      if (needsFullPull) await db.kv.delete(PULL_CURSOR_KEY)
+      const orders = data.orders.filter((row) => !pending.has(String(row.id))).map(orderFromRow)
+      if (orders.length) {
+        const stored = await db.orders.bulkGet(orders.map((order) => order.id))
+        const changed = orders.filter((order, index) => {
+          const local = stored[index]
+          if (local?.dirty) return false // несохранённые правки корзины на этом устройстве
+          // Перекрытие курсора повторно приносит уже сохранённые версии.
+          return !local || local.updatedAt !== order.updatedAt || JSON.stringify(local) !== JSON.stringify(order)
+        })
+        if (changed.length) await db.orders.bulkPut(changed)
+      }
+      const shifts = data.shifts.filter((row) => !pending.has(String(row.id))).map(shiftFromRow)
+      const menu = data.menu.filter((row) => !pending.has(String(row.id))).map(menuFromRow)
+      if (shifts.length) await db.shifts.bulkPut(shifts)
+      if (menu.length) await db.menu.bulkPut(menu)
+      if (data.categories.length) await db.categories.bulkPut(data.categories.map(categoryFromRow))
     }
-    for (const r of data.menu) {
-      if (pending.has(String(r.id))) continue
-      await db.menu.put(menuFromRow(r))
-    }
-    for (const r of data.categories) await db.categories.put(categoryFromRow(r))
     // пока изменение столов не дошло до сервера, локальный список не перетираем
-    const tablesPending = (await db.outbox.toArray()).some((o) => o.kind === 'table.upsert' && !o.blocked)
-    if (data.tables.length && !tablesPending) {
-      await db.diningTables.clear()
-      await db.diningTables.bulkPut(data.tables.map(tableFromRow))
+    if (data.tables.length && !outbox.some((row) => row.kind === 'table.upsert')) {
+      const stored = new Map((await db.diningTables.toArray()).map((table) => [table.id, table]))
+      const changed = []
+      for (const row of data.tables) {
+        const table = tableFromRow(row)
+        const local = stored.get(table.id)
+        stored.delete(table.id)
+        if (!local || local.label !== table.label || local.zone !== table.zone ||
+          local.seats !== table.seats || local.sortOrder !== table.sortOrder) changed.push(table)
+      }
+      if (stored.size) await db.diningTables.bulkDelete([...stored.keys()])
+      if (changed.length) await db.diningTables.bulkPut(changed)
     }
+    return needsFullPull
   })
 }
 
@@ -71,6 +103,7 @@ export class SyncEngine {
     return () => void this.listeners.delete(fn)
   }
   getState = () => this.state
+  dismissOrderConflict = () => this.set({ orderConflict: undefined })
   private set(p: Partial<SyncState>) {
     this.state = { ...this.state, ...p }
     this.listeners.forEach((l) => l())
@@ -90,7 +123,7 @@ export class SyncEngine {
         () => document.removeEventListener('visibilitychange', vis))
     }
     try {
-      this.unsub = this.api.subscribe(() => this.kick(200))
+      this.unsub = this.api.subscribe(() => this.scheduleSync(200))
     } catch {
       /* realtime недоступен — работаем на polling */
     }
@@ -99,17 +132,27 @@ export class SyncEngine {
 
   stop() {
     if (this.timer) clearInterval(this.timer)
+    if (this.debounce) clearTimeout(this.debounce)
     this.timer = null
+    this.debounce = null
     this.unsub?.()
+    this.unsub = null
     this.cleanup.forEach((c) => c())
     this.cleanup = []
   }
 
   /** вызвать после локальной записи */
   kick(delay = 300) {
-    if (this.debounce) clearTimeout(this.debounce)
-    this.debounce = setTimeout(() => void this.sync(), delay)
+    this.scheduleSync(delay)
     void this.refreshCounts()
+  }
+
+  private scheduleSync(delay: number) {
+    if (this.debounce) clearTimeout(this.debounce)
+    this.debounce = setTimeout(() => {
+      this.debounce = null
+      void this.sync()
+    }, delay)
   }
 
   async refreshCounts() {
@@ -122,7 +165,7 @@ export class SyncEngine {
       this.again = true
       return this.running
     }
-    this.running = this.doSync().finally(() => {
+    this.running = this.syncAcrossTabs().finally(() => {
       this.running = null
       if (this.again) {
         this.again = false
@@ -132,28 +175,53 @@ export class SyncEngine {
     return this.running
   }
 
-  private async doSync() {
+  private async syncAcrossTabs(): Promise<void> {
     if (!this.state.configured) return
+    if (typeof navigator !== 'undefined' && navigator.locks) {
+      await navigator.locks.request(`chickenfit-sync:${this.db.name}`, { ifAvailable: true }, async (lock) => {
+        if (lock) await this.doSync()
+        else await this.refreshCounts()
+      })
+      return
+    }
+    await this.doSync()
+  }
+
+  private async doSync() {
     const session = await loadSession(this.db)
     if (!session) {
       await this.refreshCounts()
       return
     }
+    // Предстоящая отправка очереди и pull покрывают уже запланированный запрос.
+    if (this.debounce) clearTimeout(this.debounce)
+    this.debounce = null
     this.set({ syncing: true })
     try {
-      const fr = await flushOutbox(this.db, this.api, session.token)
+      const fr = await flushOutbox(this.db, this.api, session.token, undefined, session.staff.role === 'kitchen')
+      if (fr.orderConflict) this.set({ orderConflict: fr.orderConflict })
       if (fr.stoppedBy === 'unauthorized') throw new ServerError('unauthorized', false, 'unauthorized')
-      const since = await kvGet<string>(this.db, 'lastPullAt')
-      const data = await this.api.pull(session.token, since ?? null)
-      await applyPull(this.db, data)
+      // Один полный pull после обновления возвращает серверное состояние меню
+      // на устройства, где могла остаться отменённая автосверка старой кассы.
+      const scope = `${session.staff.role}:${session.staff.id}`
+      const cursor = await kvGet<{ scope: string; at: string }>(this.db, PULL_CURSOR_KEY)
+      const since = !fr.needsFullPull && cursor?.scope === scope ? cursor.at : null
+      const data = await this.api.pull(session.token, since)
+      if ((await loadSession(this.db))?.token !== session.token) return
+      const needsFullPull = await applyPull(this.db, data, since === null)
       // запас 5 с на расхождение часов/транзакций; дубли при pull безвредны
-      await kvSet(this.db, 'lastPullAt', new Date(new Date(data.server_time).getTime() - 5000).toISOString())
+      if (needsFullPull) this.again = true
+      else await kvSet(this.db, PULL_CURSOR_KEY, { scope, at: new Date(new Date(data.server_time).getTime() - 5000).toISOString() })
       this.set({ online: true, lastSyncAt: new Date().toISOString(), lastError: fr.stoppedBy === 'network' ? 'Нет связи с сервером' : null, sessionExpired: false })
     } catch (e) {
       const err = e as ServerError
       if (err.code === 'unauthorized') {
-        await saveSession(this.db, null)
-        this.set({ sessionExpired: true, lastError: 'Сессия истекла — войдите по PIN' })
+        const expired = await this.db.transaction('rw', this.db.kv, async () => {
+          if ((await loadSession(this.db))?.token !== session.token) return false
+          await saveSession(this.db, null)
+          return true
+        })
+        if (expired) this.set({ sessionExpired: true, lastError: 'Сессия истекла — войдите по PIN' })
       } else {
         this.set({ lastError: err.message || 'Ошибка синхронизации', online: typeof navigator === 'undefined' ? false : navigator.onLine })
       }

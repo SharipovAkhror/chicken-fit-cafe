@@ -5,10 +5,9 @@
  * плитки сводки работают как фильтр. Фото — по желанию, в «Дополнительно». Столы и печать — в «Настройках».
  */
 import { useLiveQuery } from 'dexie-react-hooks'
-import { useRef, useState } from 'react'
-import { Ban, BookOpen, Camera, CheckCircle2, ChevronRight, Image as ImageIcon, ImageOff, Layers, Loader2, MousePointerClick, Pencil, Plus, Search, Trash2, UtensilsCrossed, X } from 'lucide-react'
-import { useRuntime, getEngine } from '@/features/app/runtime'
-import { enqueue } from '@/data/outbox'
+import { useEffect, useRef, useState } from 'react'
+import { Ban, BookOpen, Camera, CheckCircle2, ChevronRight, Image as ImageIcon, ImageOff, Layers, Loader2, Pencil, Plus, Search, Trash2, UtensilsCrossed, X } from 'lucide-react'
+import { useRuntime, getEngine, useSyncState } from '@/features/app/runtime'
 import type { MenuItemRow } from '@/data/local-db'
 import { formatUZS } from '@/domain/money'
 import { uuidv4 } from '@/domain/ids'
@@ -16,7 +15,7 @@ import { KIND_HINT, KIND_LABEL, kindOf, optionsOf, parseList, pricePerKgOf, stat
 import { NAME_MAX, normalizeName, validateProduct, type ProductErrors } from '@/domain/product-form'
 import { releaseMenuPhoto, uploadMenuPhoto } from '@/data/online'
 import { Modal } from './common'
-import { saveMenuItem } from './actions'
+import { saveMenuItem, updateMenuItem } from './actions'
 import { TypeIndicator } from './ProductCard'
 import { compressPhoto, thumbOf, type CompressedPhoto } from './photo'
 import menuJson from '@/content/menu.json'
@@ -26,18 +25,29 @@ const JSON_TITLES: Record<string, string> = Object.fromEntries((menuJson as unkn
 /** canEdit — админ и кассир (добавить/изменить/фото); isAdmin — только админ (убрать из меню, скрытые позиции). */
 export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?: boolean; canEdit?: boolean }) {
   const { db, session } = useRuntime()
-  const items = useLiveQuery(() => db.menu.toArray(), [db]) ?? []
-  const cats = useLiveQuery(() => db.categories.toArray(), [db]) ?? []
+  const menuRows = useLiveQuery(() => db.menu.toArray(), [db])
+  const categoryRows = useLiveQuery(() => db.categories.toArray(), [db])
+  const items = menuRows ?? []
+  const cats = categoryRows ?? []
+  const sync = useSyncState()
   const [form, setForm] = useState<MenuItemRow | 'new' | null>(null)
   const [q, setQ] = useState('')
   const [catF, setCatF] = useState<string | null>(null)
   const [stopOnly, setStopOnly] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const catalogPending = !menuRows || !categoryRows || (items.length === 0 && sync.configured && !sync.lastSyncAt)
   const save = async (m: MenuItemRow, patch: Partial<MenuItemRow>) => {
-    await db.menu.update(m.id, patch)
-    await enqueue(db, 'menu.upsert', m.id, { id: m.id, ...patch })
-    getEngine().kick()
+    setError(null)
+    try {
+      await updateMenuItem(db, m.id, patch)
+      return true
+    } catch {
+      setError('Не удалось сохранить изменение. Повторите попытку.')
+      return false
+    }
   }
   const review = items.filter((i) => i.needsReview && !i.isDeleted)
+  const archived = items.filter((i) => i.isDeleted)
   const needle = q.trim().toLowerCase()
   const visible = items.filter((i) => !i.needsReview && !i.isDeleted)
   const active = visible.filter((i) => (!needle || i.nameRu.toLowerCase().includes(needle)) && (!catF || i.categoryId === catF) && (!stopOnly || !i.available)).sort((a, b) => a.sortOrder - b.sortOrder)
@@ -49,10 +59,11 @@ export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?
   const groups = catList.map((c) => c.id).filter((id) => active.some((i) => i.categoryId === id))
   for (const i of active) if (!groups.includes(i.categoryId as string)) groups.push(i.categoryId as string)
   const stopCount = visible.filter((i) => !i.available).length
-  if (!items.length) return <div className="page muted">Меню ещё не загружено с сервера.</div>
   return (
     <div className="page grid gap-4" style={{ maxWidth: 1040, gridTemplateColumns: 'minmax(0, 1fr)' }}>
-      <div className="menu-stats" aria-label="Сводка по меню">
+      {catalogPending ? <p className="muted" role="status">
+        {sync.online && !sync.lastError ? 'Загружаем меню…' : 'Каталог пока недоступен. Касса получит его после восстановления связи.'}
+      </p> : <div className="menu-stats" aria-label="Сводка по меню">
         <button type="button" className="mstat" aria-pressed={!stopOnly && !catF} onClick={() => { setStopOnly(false); setCatF(null) }}>
           <span className="kpi-ico" data-tone="brand"><BookOpen size={18} aria-hidden /></span><span><b>{visible.length}</b><span className="mstat-l">блюд в меню</span></span>
         </button>
@@ -61,15 +72,8 @@ export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?
           <span className="kpi-ico" data-tone="warning"><Ban size={18} aria-hidden /></span><span><b>{stopCount}</b><span className="mstat-l">в стоп-листе</span></span>
         </button>
         <div className="mstat"><span className="kpi-ico" data-tone="accent"><Layers size={18} aria-hidden /></span><span><b>{new Set(visible.map((i) => i.categoryId)).size}</b><span className="mstat-l">категорий</span></span></div>
-      </div>
-      {canEdit && (
-        <div className="howto" aria-label="Как пользоваться">
-          <span><Plus size={16} aria-hidden /><b>Добавить</b> — кнопка справа</span>
-          <span><MousePointerClick size={16} aria-hidden /><b>Изменить</b> — нажмите на блюдо</span>
-          {isAdmin && <span><Trash2 size={16} aria-hidden /><b>Убрать</b> — внутри блюда, внизу</span>}
-          <span><Ban size={16} aria-hidden /><b>Закончилось</b> — выключите «В продаже»</span>
-        </div>
-      )}
+      </div>}
+      {error && <p className="banner banner-danger" role="alert">{error}</p>}
       <div className="flex gap-2 flex-wrap items-center">
         <label className="search flex-1" style={{ minWidth: 180, maxWidth: 360 }}>
           <Search size={18} aria-hidden />
@@ -112,19 +116,29 @@ export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?
           })}
         </section>
       ))}
-      {active.length === 0 && (
+      {!catalogPending && active.length === 0 && (
         <div className="empty-card"><span className="empty-ico"><Search size={22} aria-hidden /></span><span><b>{stopOnly ? 'В стоп-листе пусто — всё в продаже' : 'Ничего не найдено'}</b>
           <span className="block muted text-sm">{stopOnly ? 'Нажмите «блюд в меню», чтобы увидеть всё' : 'Проверьте название или выберите «Все»'}</span></span></div>
       )}
       {review.length > 0 && isAdmin && (
         <details className="panel p-3">
-          <summary className="font-bold cursor-pointer">Скрытые позиции из старой базы ({review.length})</summary>
-          <p className="muted text-sm my-2">Были в базе, но не в меню кассы. Верните нужные или удалите.</p>
+          <summary className="font-bold cursor-pointer">Позиции на проверке ({review.length})</summary>
           {review.map((m) => (
             <div key={m.id} className="flex items-center gap-2 py-1" style={{ borderTop: '1px solid var(--border)' }}>
               <span className="flex-1">{m.nameRu} · {formatUZS(m.price)}</span>
               <button className="btn" onClick={() => save(m, { needsReview: false, available: true })}>Вернуть</button>
-              <button className="btn btn-ghost" style={{ color: 'var(--danger)' }} onClick={() => save(m, { isDeleted: true, needsReview: false })}>Удалить</button>
+              <button className="btn btn-ghost" onClick={() => void save(m, { isDeleted: true, needsReview: false })}>В архив</button>
+            </div>
+          ))}
+        </details>
+      )}
+      {archived.length > 0 && isAdmin && (
+        <details className="panel p-3">
+          <summary className="font-bold cursor-pointer">Архив блюд ({archived.length})</summary>
+          {archived.map((m) => (
+            <div key={m.id} className="flex items-center gap-2 py-1" style={{ borderTop: '1px solid var(--border)' }}>
+              <span className="flex-1">{m.nameRu} · {formatUZS(m.price)}</span>
+              <button className="btn" onClick={() => void save(m, { isDeleted: false, needsReview: false, available: false })}>Вернуть в стоп-лист</button>
             </div>
           ))}
         </details>
@@ -133,9 +147,7 @@ export function MenuAdminView({ isAdmin = false, canEdit = isAdmin }: { isAdmin?
         <ItemForm item={form === 'new' ? null : form} cats={catList} existing={items} token={session?.token ?? null}
           onClose={() => setForm(null)}
           onDelete={form !== 'new' && isAdmin ? async () => {
-            await save(form, { isDeleted: true, imageUrl: '' })
-            if (session) releaseAfterSync(session.token, form.imageUrl)
-            setForm(null)
+            if (await save(form, { isDeleted: true })) setForm(null)
           } : undefined}
           onSave={async (row, categoryTitle) => {
             const prev = form !== 'new' ? form.imageUrl : null
@@ -162,6 +174,7 @@ export function ItemForm({ item, cats, existing, token, onClose, onSave, onDelet
   item: MenuItemRow | null; cats: { id: string; title: string }[]; existing: MenuItemRow[]; token: string | null; onClose: () => void
   onSave: (row: FormRow, categoryTitle: string) => Promise<void> | void; onDelete?: () => void
 }) {
+  const [id] = useState(() => item?.id ?? `custom-${uuidv4()}`)
   const [kind, setKind] = useState<ProductKind>(item ? kindOf(item) : 'portion')
   const [name, setName] = useState(item?.nameRu ?? '')
   const [cat, setCat] = useState(item?.categoryId ?? cats[0]?.id ?? '')
@@ -174,7 +187,9 @@ export function ItemForm({ item, cats, existing, token, onClose, onSave, onDelet
   const [img, setImg] = useState(item?.imageUrl ?? '')
   const [photo, setPhoto] = useState<(CompressedPhoto & { preview: string }) | null>(null)
   const [photoErr, setPhotoErr] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'compress' | 'upload' | null>(null)
+  const [saveErr, setSaveErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState<'compress' | 'upload' | 'saving' | null>(null)
+  const submitting = useRef(false)
   const [available, setAvailable] = useState(item?.available ?? true)
   const [tried, setTried] = useState(false)
   const [confirmDel, setConfirmDel] = useState(false)
@@ -186,35 +201,47 @@ export function ItemForm({ item, cats, existing, token, onClose, onSave, onDelet
   const errs: ProductErrors = validateProduct({ id: item?.id, name, categoryId: cat, newCategory: newCat, price: priceN, kind, weight: grams ? Number(grams) : null, variants: v, extras: x, imageUrl: photo ? null : img }, existing)
   const show = (k: keyof ProductErrors) => (tried && errs[k] ? <span className="field-error" role="alert">{errs[k]}</span> : null)
   const preview = photo?.preview ?? thumbOf(img.trim())
+  useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.preview) }, [photo])
 
   const pick = async (f: File | undefined) => {
     if (!f) return
     setPhotoErr(null); setBusy('compress')
     try {
       const c = await compressPhoto(f)
-      if (photo) URL.revokeObjectURL(photo.preview)
       setPhoto({ ...c, preview: URL.createObjectURL(c.main) })
     } catch (e) { setPhotoErr(e instanceof Error ? e.message : String(e)) } finally { setBusy(null); if (fileRef.current) fileRef.current.value = ''; if (camRef.current) camRef.current.value = '' }
   }
 
   const submit = async () => {
     setTried(true)
-    if (Object.keys(errs).length) return
+    if (busy || submitting.current || Object.keys(errs).length) return
+    submitting.current = true
+    setSaveErr(null)
     let imageUrl = img.trim() || null
-    if (photo) {
-      if (!token) { setPhotoErr('Нужен вход по PIN'); return }
-      setBusy('upload')
-      try { imageUrl = await uploadMenuPhoto(token, photo.main, photo.thumb, photo.ext) } catch (e) {
-        setBusy(null); setPhotoErr(`${e instanceof Error ? e.message : String(e)}. Можно сохранить без фото — уберите его.`); return
+    try {
+      if (photo) {
+        if (!token) { setPhotoErr('Нужен вход по PIN'); return }
+        setBusy('upload')
+        try { imageUrl = await uploadMenuPhoto(token, photo.main, photo.thumb, photo.ext) } catch (e) {
+          setPhotoErr(`${e instanceof Error ? e.message : String(e)}. Можно сохранить без фото — уберите его.`)
+          return
+        }
+        setImg(imageUrl)
+        setPhoto(null)
       }
+      setBusy('saving')
+      await onSave({
+        id, nameRu: normalizeName(name), categoryId: catId, kind,
+        price: priceN, unit: kind === 'weighted' ? 'kg' : 'portion', pricePerKg: kind === 'weighted' ? priceN : null,
+        weight: grams ? Number(grams) : null, isKitchen: kitchen, imageUrl, available,
+        options: kind !== 'side_mix' && (v.length || x.length) ? { ...(v.length ? { variants: v } : {}), ...(x.length ? { extras: x } : {}) } : null,
+      }, cat === '__new' ? normalizeName(newCat) : cats.find((c) => c.id === cat)?.title ?? cat)
+    } catch (err) {
+      setSaveErr(err instanceof Error ? err.message : 'Не удалось сохранить блюдо.')
+    } finally {
       setBusy(null)
+      submitting.current = false
     }
-    await onSave({
-      id: item?.id ?? `custom-${uuidv4().slice(0, 8)}`, nameRu: normalizeName(name), categoryId: catId, kind,
-      price: priceN, unit: kind === 'weighted' ? 'kg' : 'portion', pricePerKg: kind === 'weighted' ? priceN : null,
-      weight: grams ? Number(grams) : null, isKitchen: kitchen, imageUrl, available,
-      options: kind !== 'side_mix' && (v.length || x.length) ? { ...(v.length ? { variants: v } : {}), ...(x.length ? { extras: x } : {}) } : null,
-    }, cat === '__new' ? normalizeName(newCat) : cats.find((c) => c.id === cat)?.title ?? cat)
   }
 
   return (
@@ -294,6 +321,7 @@ export function ItemForm({ item, cats, existing, token, onClose, onSave, onDelet
           <span className="switch"><input type="checkbox" role="switch" checked={available} onChange={(e) => setAvailable(e.target.checked)} aria-label="В продаже" /><span aria-hidden /></span>
         </label>
         {tried && Object.keys(errs).length > 0 && <p className="field-error" role="alert">Проверьте поля, отмеченные выше</p>}
+        {saveErr && <p className="field-error" role="alert">{saveErr}</p>}
         {confirmDel && <div className="danger-note" role="alert"><Trash2 size={22} aria-hidden /><div><b>Убрать «{item?.nameRu}» из меню?</b><span className="block">Блюдо исчезнет из кассы. Прошлые продажи в отчётах останутся.</span></div></div>}
         {onDelete && (confirmDel
           ? <button type="button" className="btn btn-lg btn-danger-solid" onClick={onDelete}><Trash2 size={18} />Да, убрать</button>

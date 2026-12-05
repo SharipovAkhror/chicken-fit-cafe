@@ -102,7 +102,7 @@ export function mergeLiveMenu(base: Menu, db: { categories: DbCategory[]; items:
 }
 
 /**
- * Актуальное меню из Supabase (RPC public_menu, 0014). Нет подключения, ошибка или пустой ответ — меню из JSON.
+ * Актуальное меню из Supabase (RPC public_menu, 0014). При недоступности сервера — меню из JSON.
  */
 export async function getLiveMenu(): Promise<Menu> {
   const baseMenu = getMenu()
@@ -110,7 +110,7 @@ export async function getLiveMenu(): Promise<Menu> {
   try {
     const { data, error } = await supabase.rpc('public_menu')
     const d = data as { categories?: DbCategory[]; items?: DbItem[] } | null
-    if (error || !d?.items?.length || !d.categories?.length) return baseMenu
+    if (error || !Array.isArray(d?.items) || !Array.isArray(d.categories)) return baseMenu
     return mergeLiveMenu(baseMenu, { categories: d.categories, items: d.items })
   } catch (err) {
     console.warn('live menu fallback to menu.json:', err)

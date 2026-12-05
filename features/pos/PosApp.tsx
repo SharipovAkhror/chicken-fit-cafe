@@ -1,8 +1,8 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { LayoutGrid, ChefHat, Wallet, BarChart3, LogOut, History, BookOpen, Menu, Settings } from 'lucide-react'
+import { LayoutGrid, ChefHat, CalendarClock, ChartNoAxesColumnIncreasing, LogOut, ListOrdered, Utensils, Menu, Settings, NotebookPen } from 'lucide-react'
 import { useRuntime, useTheme, RuntimeProvider } from '@/features/app/runtime'
-import { isActive, type Order } from '@/domain/order'
+import { isActive, isKitchenVisible, type Order } from '@/domain/order'
 import { KitchenView } from '@/features/kitchen/KitchenView'
 import { useRescueImport } from '@/features/rescue/useRescueImport'
 import { RescueBanner } from '@/features/rescue/RescuePanel'
@@ -10,11 +10,14 @@ import { SettingsView } from './SettingsView'
 import { PinLogin } from './PinLogin'
 import { TablesView } from './TablesView'
 import { OrderView } from './OrderView'
-import { ShiftView } from './ShiftView'
+import { ShiftConflictNotices, ShiftView } from './ShiftView'
 import { ReportsView } from './ReportsView'
+import { DeliveryDesk } from './DeliveryDesk'
+import { DebtsView } from './DebtsView'
 import { HistoryView } from './HistoryView'
 import { MenuAdminView } from './MenuAdminView'
-import { SyncBadge } from './common'
+import { OrderConflictNotice, SyncBadge } from './common'
+import { PosClock } from './PosClock'
 import { PrintArea } from './print'
 import { UpdateBanner } from './UpdateBanner'
 import { Toaster, toast } from './toast'
@@ -23,8 +26,9 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { newOrder } from './actions'
 import { inter } from '@/features/ui/font'
 import { useActiveOrders, useOpenShift } from './useData'
+import { useOperationalShift } from './shifts'
 
-type Tab = 'tables' | 'history' | 'kitchen' | 'menu' | 'shift' | 'reports' | 'settings'
+type Tab = 'tables' | 'history' | 'kitchen' | 'menu' | 'shift' | 'reports' | 'debts' | 'settings'
 
 export function PosRoot({ kitchenOnly = false }: { kitchenOnly?: boolean }) {
   return (
@@ -47,14 +51,15 @@ function Gate() {
 function KitchenGate() {
   const { ready, session, logout } = useRuntime()
   if (!ready) return null
-  if (!session) return <PinLogin />
+  if (!session) return <PinLogin kitchen />
   return (
     <div className="min-h-dvh flex flex-col">
       <header className="page-head">
-        <strong className="text-lg flex items-center gap-2"><img src="/logo-mark.svg" alt="" width={28} height={28} style={{ borderRadius: 7 }} />Кухня · Chicken<span className="brand-mark" style={{ marginLeft: -6 }}>Fit</span></strong>
-        <div className="flex gap-2 items-center"><SyncBadge /><button className="btn" onClick={logout}><LogOut size={18} /></button></div>
+        <h1 className="page-title flex items-center gap-3"><img src="/pos-mark.svg" alt="" width={32} height={32} />Кухня</h1>
+        <div className="page-head-actions"><SyncBadge compact /><PosClock fullscreen /><button className="btn btn-ghost btn-icon" onClick={logout} aria-label="Выйти"><LogOut size={18} aria-hidden /></button></div>
       </header>
       <KitchenView />
+      <Toaster />
     </div>
   )
 }
@@ -77,8 +82,7 @@ function useMedia(q: string) {
   return c
 }
 
-const TITLE: Record<Tab, string> = { tables: 'Зал', history: 'Заказы', kitchen: 'Кухня', menu: 'Меню', shift: 'Смена', reports: 'Отчёты', settings: 'Настройки' }
-const ROLE: Record<string, string> = { admin: 'Администратор', cashier: 'Кассир', kitchen: 'Кухня' }
+const TITLE: Record<Tab, string> = { tables: 'Столы', history: 'Заказы', kitchen: 'Кухня', menu: 'Меню', shift: 'Смена', reports: 'Отчёты', debts: 'Долги', settings: 'Настройки' }
 const hhmm = (iso: string) => new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Samarkand' })
 
 function PosApp() {
@@ -94,9 +98,10 @@ function PosApp() {
   const setPaper = (p: Paper) => { setPaperSel(p); void db.kv.put({ key: 'pref:paper', value: p }) }
   const orders = useActiveOrders() ?? []
   const shift = useOpenShift()
+  useOperationalShift()
   const rescue = useRescueImport()
-  const compact = useMedia('(max-width: 900px)')
-  const wide = useMedia('(min-width: 1200px)')
+  const compact = useMedia('(max-width: 719px), (max-width: 900px) and (orientation: landscape)')
+  const narrowHeader = useMedia('(max-width: 1040px)')
   const isAdmin = role === 'admin'
 
   const openTable = (tableId: string) => {
@@ -107,53 +112,56 @@ function PosApp() {
   const go = (t: Tab) => { setTab(t); setCurrent(null); setMore(false) }
   const tabs: Array<{ id: Tab; label: string; icon: React.ReactNode; show: boolean; primary?: boolean }> = [
     { id: 'tables', label: 'Столы', icon: <LayoutGrid size={22} />, show: role !== 'kitchen', primary: true },
-    { id: 'history', label: 'Заказы', icon: <History size={22} />, show: role !== 'kitchen', primary: true },
-    { id: 'kitchen', label: 'Кухня', icon: <ChefHat size={22} />, show: true },
-    { id: 'menu', label: 'Меню', icon: <BookOpen size={22} />, show: role !== 'kitchen', primary: true },
-    { id: 'shift', label: 'Смена', icon: <Wallet size={22} />, show: role !== 'kitchen', primary: true },
-    { id: 'reports', label: 'Отчёты', icon: <BarChart3 size={22} />, show: isAdmin },
+    { id: 'kitchen', label: 'Кухня', icon: <ChefHat size={22} />, show: true, primary: true },
+    { id: 'history', label: 'Заказы', icon: <ListOrdered size={22} />, show: role !== 'kitchen', primary: true },
+    { id: 'shift', label: 'Смена', icon: <CalendarClock size={22} />, show: role !== 'kitchen', primary: true },
+    { id: 'menu', label: 'Меню', icon: <Utensils size={22} />, show: role !== 'kitchen' },
+    { id: 'reports', label: 'Отчёты', icon: <ChartNoAxesColumnIncreasing size={22} />, show: isAdmin },
+    { id: 'debts', label: 'Долги', icon: <NotebookPen size={22} />, show: role !== 'kitchen' },
     { id: 'settings', label: 'Настройки', icon: <Settings size={22} />, show: true },
   ]
   const shown = tabs.filter((t) => t.show)
+  const kitchenOrders = orders.filter((order) => isKitchenVisible(order) && order.items.some((item) => item.isKitchen)).length
   const navBtn = (t: (typeof tabs)[number]) => (
     <button key={t.id} className="rail-btn" aria-current={tab === t.id && !current ? 'page' : undefined} onClick={() => go(t.id)}>
-      {t.icon}<span>{t.label}</span>
+      {t.icon}<span className="rail-label">{t.label}</span>
+      {t.id === 'kitchen' && kitchenOrders > 0 && <span className="rail-count" aria-hidden>{kitchenOrders}</span>}
     </button>
   )
   const bottom = shown.length > 5 ? shown.filter((t) => t.primary) : shown
   const extra = shown.filter((t) => !bottom.includes(t))
-  const pendingOpen = orders.filter((o) => isActive(o) && o.number).length
-
   const shiftChip = role === 'kitchen' || tab === 'shift' ? null : shift
-    ? <button className="chip chip-ok" onClick={() => go('shift')}><span className="dot" data-state="ok" />{compact ? `с ${hhmm(shift.openedAt)}` : `Смена${shift.number ? ` №${shift.number}` : ''} · с ${hhmm(shift.openedAt)}`}</button>
-    : shift === null ? <button className="chip chip-warn" onClick={() => go('shift')}>{compact ? 'Открыть смену' : 'Смена не открыта · Открыть'}</button> : null
+    ? <button className="chip chip-ok" onClick={() => go('shift')}>{compact ? `С ${hhmm(shift.openedAt)}` : `Смена${shift.number ? ` №${shift.number}` : ''} с ${hhmm(shift.openedAt)}`}</button>
+    : shift === null ? <button className="chip" onClick={() => go('shift')}>Смена</button> : null
 
   return (
     <div className="shell">
       {!compact && (
         <nav className="app-rail" aria-label="Разделы">
-          <img src="/logo-mark.svg" alt="Chicken Fit" width={40} height={40} className="rail-logo" />
+          <img src="/pos-mark.svg" alt="Chicken Fit" width={40} height={40} className="rail-logo" />
           <div className="rail-items">{shown.map(navBtn)}</div>
-          <button className="rail-user" onClick={logout} title="Выйти" aria-label={`Выйти (${session?.staff.name})`}>
-            <span className="avatar" aria-hidden>{session?.staff.name?.slice(0, 1).toUpperCase()}</span>
-            <span className="rail-user-name">{session?.staff.name}</span>
-            <LogOut size={16} aria-hidden />
+          <button className="rail-user" onClick={logout} title={session?.staff.name} aria-label={`Выйти (${session?.staff.name})`}>
+            <LogOut size={20} aria-hidden />
+            <span>Выйти</span>
           </button>
         </nav>
       )}
       <div className="shell-main">
-        {!current && (
-          <header className="page-head">
-            {compact && <img src="/logo-mark.svg" alt="" width={32} height={32} style={{ borderRadius: 8 }} />}
-            <div className="min-w-0 flex-1">
-              <h1 className="page-title">{TITLE[tab]}</h1>
-              {!compact && <div className="page-sub">{[session?.staff.name, ROLE[role ?? '']].filter((x, i, a) => x && a.indexOf(x) === i).join(' · ')}{tab === 'tables' && pendingOpen ? ` · открытых заказов: ${pendingOpen}` : ''}</div>}
-            </div>
-            {shiftChip}
-            <SyncBadge compact={compact} />
-          </header>
-        )}
+        <header className="page-head">
+          {compact && <img className="page-head-logo" src="/pos-mark.svg" alt="" width={32} height={32} />}
+          <div className="min-w-0 flex-1">
+            <h1 className="page-title">{current ? 'Заказ' : TITLE[tab]}</h1>
+          </div>
+          <div className="page-head-actions">
+            {!current && shiftChip}
+            {role !== 'kitchen' && <DeliveryDesk onOpenOrder={current ? undefined : setCurrent} />}
+            <SyncBadge compact={narrowHeader} />
+            <PosClock fullscreen />
+          </div>
+        </header>
         <main className="shell-content" style={{ minWidth: 0 }}>
+          <OrderConflictNotice />
+          {role !== 'kitchen' && <ShiftConflictNotices />}
           {!current && (
             <div className="notices empty:hidden">
               <RescueBanner r={rescue} />
@@ -161,12 +169,12 @@ function PosApp() {
             </div>
           )}
           {current ? (
-            <OrderView key={current.id} initial={current} compact={compact} wide={wide} onBack={(m?: string) => { setCurrent(null); if (m) toast(m) }} />
+            <OrderView key={current.id} initial={current} compact={compact} onBack={(m?: string) => { setCurrent(null); if (m) toast(m) }} />
           ) : tab === 'tables' ? (
             <TablesView orders={orders} onOpenTable={openTable} onOpenOrder={setCurrent}
               onNew={(type) => setCurrent(newOrder({ type, cashierName: session!.staff.name, shiftId: shift?.id, deviceId: deviceId! }))} />
           ) : tab === 'history' ? <HistoryView onOpen={setCurrent} /> : tab === 'menu' ? <MenuAdminView isAdmin={isAdmin} canEdit={isAdmin || role === 'cashier'} /> : tab === 'kitchen' ? <KitchenView />
-            : tab === 'shift' ? <ShiftView /> : tab === 'reports' ? <ReportsView /> : <SettingsView paper={paper} setPaper={setPaper} rescue={rescue} />}
+            : tab === 'shift' ? <ShiftView /> : tab === 'reports' ? <ReportsView /> : tab === 'debts' ? <DebtsView /> : <SettingsView paper={paper} setPaper={setPaper} rescue={rescue} />}
         </main>
         {compact && !current && (
           <nav className="bottom-nav" aria-label="Разделы">
@@ -179,7 +187,10 @@ function PosApp() {
         {more && (
           <div className="scrim" onClick={() => setMore(false)}>
             <div className="dialog" style={{ maxWidth: 420 }} role="menu" aria-label="Ещё разделы" onClick={(e) => e.stopPropagation()}>
-              <div className="grid gap-2">{extra.map((t) => <button key={t.id} role="menuitem" className="btn btn-lg justify-start" onClick={() => go(t.id)}>{t.icon}{t.label}</button>)}</div>
+              <div className="grid gap-2">
+                {extra.map((t) => <button key={t.id} role="menuitem" className="btn btn-lg justify-start" onClick={() => go(t.id)}>{t.icon}{t.label}</button>)}
+                <button role="menuitem" className="btn btn-lg justify-start" onClick={logout}><LogOut size={20} aria-hidden />Выйти</button>
+              </div>
             </div>
           </div>
         )}

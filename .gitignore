@@ -6,6 +6,9 @@
 # Build / tooling
 node_modules
 .next/
+.next-preview/
+.next-preview-isolated/
+next-env.d.ts
 .vercel/
 *.tsbuildinfo
 supabase/.temp/

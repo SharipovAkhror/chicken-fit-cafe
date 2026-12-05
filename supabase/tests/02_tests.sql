@@ -49,10 +49,13 @@ do $$ declare
   tok text := current_setting('t.token'); ktok text := current_setting('t.ktoken');
   sid uuid := 'aaaaaaaa-0000-4000-8000-000000000001'; oid uuid := 'bbbbbbbb-0000-4000-8000-000000000001';
   m1 uuid := gen_random_uuid(); r jsonb; s jsonb;
+  -- Keep the receipt inside a daytime drawer even when the suite runs after 23:00.
+  paid_at timestamptz := ((public._business_date(now()) - 1) + time '18:00') at time zone 'Asia/Samarkand';
 begin
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', sid, 'openedAt', now() - interval '1 hour', 'initialCash', 100000, 'cashierName', 'Кассир 1'));
+    jsonb_build_object('id', sid, 'openedAt', paid_at - interval '1 hour', 'initialCash', 100000, 'cashierName', 'Кассир 1'));
   r := jsonb_build_object('id', oid, 'number', '#001', 'type', 'dine_in', 'tableId', '3', 'status', 'sent',
+       'createdAt', paid_at - interval '10 minutes',
        'shiftId', sid, 'total', 46000, 'subtotal', 46000, 'cashierName', 'Кассир 1',
        'items', jsonb_build_array(
           jsonb_build_object('id','strips-5','name','Стрипсы, 5 шт','price',38000,'qty',1,'isKitchen',true),
@@ -66,7 +69,8 @@ begin
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'order.upsert', r);
   -- оплата
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'order.upsert',
-     r || jsonb_build_object('paymentStatus','paid','paymentMethod','cash','paidAt', now(), 'cashReceived', 50000, 'changeAmount', 4000));
+     r || jsonb_build_object('paymentStatus','paid','paymentMethod','cash','paidAt', paid_at, 'cashReceived', 50000, 'changeAmount', 4000));
+  perform set_config('t.paid_day', public._business_date(paid_at)::text, false);
   reset role;
   if (select status from public.orders where id = oid) <> 'cooking' then raise exception 'FAIL: status regressed'; end if;
   if (select count(*) from public.order_items where order_id = oid) <> 2 then raise exception 'FAIL: items'; end if;
@@ -76,12 +80,13 @@ begin
   set role anon;
   -- закрытие смены -> z_snapshot с серверными итогами
   perform public.pos_apply_mutation(tok, gen_random_uuid(), 'shift.upsert',
-    jsonb_build_object('id', sid, 'status', 'closed', 'closedAt', now(), 'countedCash', 146000));
+    jsonb_build_object('id', sid, 'status', 'closed', 'closedAt', paid_at + interval '1 minute', 'countedCash', 146000));
   s := public.report_shift(tok, sid);
   if (s->>'total_revenue')::int <> 46000 or (s->>'cash_revenue')::int <> 46000 or (s->>'expected_cash')::int <> 146000
      then raise exception 'FAIL: shift summary %', s; end if;
   reset role;
-  if (select z_snapshot->>'total_revenue' from public.shifts where id = sid) <> '46000' then raise exception 'FAIL: z snapshot'; end if;
+  if (select z_snapshot->>'total_revenue' from public.shifts where id = sid) is distinct from '46000'
+    then raise exception 'FAIL: z snapshot'; end if;
   set role anon;
   raise notice 'OK 5 order/shift/idempotency/kitchen/z';
 end $$;
@@ -115,12 +120,14 @@ do $$ declare r1 jsonb; r2 jsonb; snap jsonb; begin
 end $$;
 
 -- 8. Отчёты: dev_test исключены, legacy помечены
-do $$ declare tok text := current_setting('t.token'); r jsonb; begin
-  r := public.report_sales(tok, '2026-08-01', '2026-12-31');
-  if (r->'totals'->>'revenue')::int <> 46000 + 18000 then raise exception 'FAIL report revenue %', r->'totals'; end if;
+do $$ declare tok text := current_setting('t.token'); r jsonb; live_day date := current_setting('t.paid_day')::date; begin
+  r := public.report_sales(tok, live_day, live_day);
+  if (r->'totals'->>'revenue')::int <> 46000 then raise exception 'FAIL report revenue %', r->'totals'; end if;
+  if jsonb_array_length(r->'by_item') < 2 then raise exception 'FAIL by_item'; end if;
+  r := public.report_sales(tok, '2026-09-20', '2026-09-20');
+  if (r->'totals'->>'revenue')::int <> 18000 then raise exception 'FAIL legacy revenue %', r->'totals'; end if;
   if (r->'quality'->>'legacy_orders')::int <> 1 then raise exception 'FAIL quality'; end if;
   if (r->'quality'->'flags'->>'shift_inferred')::int <> 1 then raise exception 'FAIL flags'; end if;
-  if jsonb_array_length(r->'by_item') < 2 then raise exception 'FAIL by_item'; end if;
   r := public.rescue_verify(tok);
   if (r->>'orders')::int <> 1 then raise exception 'FAIL verify'; end if;
   raise notice 'OK 8 reports';

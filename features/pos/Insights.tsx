@@ -5,7 +5,7 @@
  * итог того же дня неделю назад (report_sales, раз в день на устройство, кэш в IndexedDB; без сети — просто не показываем).
  */
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowDownRight, ArrowUpRight, Banknote, CreditCard, Flame, Minus, Receipt, ShoppingBasket, Sparkles, TrendingUp, Users, Wallet } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, Banknote, CreditCard, Flame, Minus, Receipt, ShoppingBasket, TrendingUp, Users, Wallet } from 'lucide-react'
 import { addDays, dayOf, daySales, delta, floorOf, minuteOfDay, shiftSales, shortSum, type Sales, type TopItem } from '@/domain/metrics'
 import { formatUZS } from '@/domain/money'
 import type { Order, Shift } from '@/domain/order'
@@ -106,15 +106,12 @@ export function KpiStrip({ orders, tableIds, shift, now, kpi }: { orders: Order[
   const wd = new Date(`${addDays(day, -7)}T12:00:00Z`).getUTCDay()
   const [from, to] = hourRange(t, nowHour)
   const spark = t.byHour.slice(from, to + 1)
-  const cashPct = t.revenue ? Math.round((t.cash / t.revenue) * 100) : 0
   return (
     <section className="kpis" aria-label="Показатели за сегодня">
       <article className="kpi kpi-hero">
         <header className="kpi-head"><span className="kpi-ico"><TrendingUp size={18} aria-hidden /></span>Выручка сегодня</header>
         <div className="kpi-value" data-testid="kpi-revenue">{formatUZS(t.revenue)}<small> сум</small></div>
-        <div className="kpi-foot">
-          {t.revenue || y.revenue ? <><DeltaChip pct={delta(t.revenue, y.revenue)} /><span>к вчера на это время</span></> : <span><Sparkles size={14} aria-hidden /> Первая продажа ещё впереди</span>}
-        </div>
+        {!!(t.revenue || y.revenue) && <div className="kpi-foot"><DeltaChip pct={delta(t.revenue, y.revenue)} /><span>к вчера на это время</span></div>}
         <Sparkline values={spark.length > 1 ? spark : [0, 0]} label={`Выручка по часам с ${from}:00`} />
         {week && week.revenue > 0 && <div className="kpi-note">{LAST[wd]} {WEEKDAY[wd]} за весь день: {shortSum(week.revenue)}</div>}
       </article>
@@ -138,14 +135,16 @@ export function KpiStrip({ orders, tableIds, shift, now, kpi }: { orders: Order[
         </div>
       </article>
       <article className="kpi">
-        <header className="kpi-head"><span className="kpi-ico" data-tone="success"><Banknote size={18} aria-hidden /></span>Наличные / Click</header>
-        <div className="split" role="img" aria-label={`Наличные ${cashPct}%, Click/Payme ${t.revenue ? 100 - cashPct : 0}%`}>
-          <i style={{ width: `${t.revenue ? cashPct : 50}%` }} data-empty={!t.revenue || undefined} /><b style={{ width: `${t.revenue ? 100 - cashPct : 50}%` }} data-empty={!t.revenue || undefined} />
+        <header className="kpi-head"><span className="kpi-ico" data-tone="success"><Banknote size={18} aria-hidden /></span>Способы оплаты</header>
+        <div className="split" aria-hidden="true">
+          <i style={{ width: `${t.revenue ? 100 * t.cash / t.revenue : 50}%` }} data-empty={!t.revenue || undefined} />
+          <b style={{ width: `${t.revenue ? 100 * t.card / t.revenue : 50}%` }} data-empty={!t.revenue || undefined} />
         </div>
         <div className="split-legend">
-          <span><Banknote size={14} aria-hidden />{shortSum(t.cash)}</span>
-          <span><CreditCard size={14} aria-hidden />{shortSum(t.card)}</span>
+          <span title="Наличные"><Banknote size={14} aria-hidden /><span className="sr-only">Наличные </span>{shortSum(t.cash)}</span>
+          <span title="Click / Payme"><CreditCard size={14} aria-hidden /><span className="sr-only">Click / Payme </span>{shortSum(t.card)}</span>
         </div>
+        {t.unspecified > 0 && <div className="kpi-note">Способ не записан · {shortSum(t.unspecified)}</div>}
       </article>
       <article className="kpi">
         <header className="kpi-head"><span className="kpi-ico" data-tone="warning"><Wallet size={18} aria-hidden /></span>{shift ? `Смена${shift.number ? ` №${shift.number}` : ''}` : 'Смена'}</header>
@@ -154,7 +153,7 @@ export function KpiStrip({ orders, tableIds, shift, now, kpi }: { orders: Order[
             <div className="kpi-value kpi-value-sm">{formatUZS(sh.revenue)}<small> сум</small></div>
             <div className="kpi-note">с {new Date(shift.openedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Samarkand' })} · {sh.orders} чек.</div>
           </>
-        ) : <div className="kpi-note kpi-note-warn">Смена не открыта — откройте её в разделе «Смена»</div>}
+        ) : <div className="kpi-note">Открытой смены нет</div>}
       </article>
     </section>
   )

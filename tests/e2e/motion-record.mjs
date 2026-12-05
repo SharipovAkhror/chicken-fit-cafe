@@ -61,7 +61,7 @@ const r1 = await session({ width: 1366, height: 768 }, async (p) => {
   await p.getByRole('button', { name: 'Удалить' }).click(); await W(p, 1100)
   await p.getByRole('button', { name: 'Оплатить' }).click(); await W(p, 1000)
   await p.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click(); await W(p, 800)
-  await p.getByRole('button', { name: 'Пречек' }).click(); await W(p, 800)
+  await p.getByRole('button', { name: 'Распечатать счёт' }).click(); await W(p, 800)
   await p.getByRole('button', { name: 'Столы' }).first().click(); await W(p, 1800)
 })
 console.log('desktop', r1.path)
