@@ -30,7 +30,7 @@ const handoffFiles = [
   'AGENTS.md', 'README.md', 'docs/acceptance.md', 'docs/status.md', 'docs/repository-review.md', 'docs/verification.md',
   'docs/current.md', 'docs/review-current.md', 'docs/review-standard.md', 'docs/review-preview.md',
   'docs/operator-onboarding.md', 'docs/coffee-cost.md', 'docs/workflow.md', 'docs/integrity-plan.md',
-  'docs/resource-audit.md', 'docs/sales-day-hotfix.md',
+  'docs/resource-audit.md', 'docs/sales-day-hotfix.md', 'docs/field-acceptance.md', 'docs/owner-feedback.md',
 ]
 for (const file of handoffFiles) {
   const document = new URL(file, root)

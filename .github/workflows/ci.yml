@@ -98,8 +98,24 @@ jobs:
           done
           cat "$RUNNER_TEMP/chicken-fit-preview.log"
           exit 1
+      - name: Compare demo sales in PostgreSQL, the browser, and CSV
+        run: |
+          npm run preview:local -- --demo-sales > "$RUNNER_TEMP/chicken-fit-sales-demo.log" 2>&1 &
+          preview_pid=$!
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:3159/pos > /dev/null; then
+              node tests/e2e/demo-sales.mjs
+              exit 0
+            fi
+            if ! kill -0 "$preview_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/chicken-fit-sales-demo.log"
+          exit 1
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: postgres-preview-log
-          path: ${{ runner.temp }}/chicken-fit-preview.log
+          path: |
+            ${{ runner.temp }}/chicken-fit-preview.log
+            ${{ runner.temp }}/chicken-fit-sales-demo.log
