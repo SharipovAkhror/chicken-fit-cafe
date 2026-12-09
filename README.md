@@ -14,3 +14,5 @@
 Начать с [AGENTS.md](AGENTS.md): где что лежит, правила, ссылки на установку, миграции, релиз и runbook'и в [`docs/`](docs).
 
 [Брендбук](docs/brandbook.md) и [правила подготовки будущих фотографий меню](docs/menu-photo-workflow.md).
+
+Владелец считает интерфейс кассы слишком простым и местами непонятным. Следующая приёмка проверяет на Windows и телефоне открытие заказа, выбор варианта, итог, оплату и восстановление после сбоя. Сохраните проблемный экран, ожидаемое действие и фактический результат в [задаче дизайна](https://github.com/SharipovAkhror/chicken-fit-cafe/issues/26). План продукта и условия выпуска находятся в [product/next](https://github.com/SharipovAkhror/chicken-fit-cafe/blob/product/next/docs/current.md).
