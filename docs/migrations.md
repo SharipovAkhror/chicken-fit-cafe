@@ -46,7 +46,14 @@ cp supabase/migrations/*.sql "$release_dir/supabase/migrations/"
 ) && supabase db push --workdir "$release_dir" --remote="$DATABASE_URL" --skip-vault --dry-run
 ```
 
-При исходных 17 записях список содержит 19 файлов в порядке версий: 11 от 29.11, пять от 30.11 и три от 01.12. Сначала проверьте этот список и применение на восстановленной отдельной БД. Для рабочего применения требуется согласие владельца. Применяйте из того же временного каталога командой выше без `--dry-run`. Повторный пробный запуск должен сообщить «Remote database is up to date». Миграция `20261129000500` защищает каталог от устаревшей автосверки и должна быть применена до возврата скрытых позиций.
+На 09.12.2026 для `product/next` подтверждены 17 записей журнала и 24 ожидающие миграции. Проверка сопоставила SQL трёх прежних версий с другими ID. При смене SHA или состояния базы получите новый список из Git и рабочей базы в режиме чтения:
+
+```bash
+supabase db query --remote=ikvontqurgzopdmsdmla --read-only --agent=no --output json \
+  --file scripts/audit-production.sql | node scripts/verify-migration-history.mjs
+```
+
+Сравните результат с `--dry-run` и репетицией на восстановленной отдельной БД. Для рабочего применения требуется согласие владельца. Применяйте из того же временного каталога командой выше без `--dry-run`. Повторный пробный запуск должен сообщить «Remote database is up to date». Миграция `20261129000500` защищает каталог от устаревшей автосверки и должна быть применена до возврата скрытых позиций.
 
 Запасной путь — `psql` (или SQL Editor: вставить файл целиком → Run), затем вручную записать историю под тем же именем файла:
 ```bash
@@ -55,7 +62,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f "$F"            # одна тра�
 psql "$DATABASE_URL" -c "insert into supabase_migrations.schema_migrations(version, name) values ('20261005000100', 'example')"
 ```
 Проверка в обоих случаях: `select version, name from supabase_migrations.schema_migrations order by version desc limit 3;`,
-затем `curl -fsS https://chicken-fit-cafe.vercel.app/api/keepalive` и readonly-проверка из [`release.md`](release.md#релиз)
+затем проверка страниц и readonly-проверка из [`release.md`](release.md#релиз)
 (старый прод-клиент должен работать с новой схемой). Отметить миграцию в таблице ниже.
 Если `db push` пишет «Remote migration versions not found in local migrations directory» — история снова разошлась:
 не чинить наугад, сравнить `migration list` и при согласии владельца выровнять `supabase migration repair`.
