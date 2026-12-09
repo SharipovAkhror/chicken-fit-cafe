@@ -7,10 +7,11 @@ import type { Api } from './api'
 import { ServerError } from './api'
 import { applyKitchenTickets } from './kitchen'
 import { categoryFromRow, menuFromRow, orderFromRow, shiftFromRow, tableFromRow } from './mappers'
-import { flushOutbox, mutationEntityIds } from './outbox'
+import { flushOutbox, mutationEntityIds, paymentQueueCounts } from './outbox'
 import { deliveryInboxKey, kvGet, kvSet, PULL_CURSOR_KEY, type LocalDb } from './local-db'
 import { loadSession, saveSession } from './session'
 import { applyShiftAliases } from './shift-aliases'
+import { connectionState, PAYMENT_REVIEW_KEY, recordOperatorEvents, type EventKind, type PaymentReview } from './operator-reliability'
 
 export type SyncState = {
   configured: boolean
@@ -18,6 +19,10 @@ export type SyncState = {
   syncing: boolean
   pending: number
   blocked: number
+  pendingPayments?: number
+  blockedPayments?: number
+  paymentReview?: PaymentReview
+  checkingConnection?: boolean
   lastSyncAt: string | null
   lastError: string | null
   orderConflict?: string
@@ -33,7 +38,7 @@ export async function applyPull(db: LocalDb, data: Awaited<ReturnType<Api['pull'
 
   return db.transaction('rw', [db.orders, db.shifts, db.menu, db.categories, db.diningTables, db.outbox, db.kv], async () => {
     const outbox = await db.outbox.toArray()
-    const pending = new Set(outbox.flatMap(mutationEntityIds))
+    const pending = new Set(outbox.filter((row) => !row.catalogDraft).flatMap(mutationEntityIds))
     if (updateKitchen) await applyKitchenTickets(db, data.staff.id, data.orders, pending, full)
     if (updateDelivery) {
       const key = deliveryInboxKey(data.staff.id)
@@ -104,8 +109,38 @@ export class SyncEngine {
   }
   getState = () => this.state
   dismissOrderConflict = () => this.set({ orderConflict: undefined })
+  acknowledgePaymentReview = async (review: string) => {
+    await this.db.transaction('rw', this.db.kv, async () => {
+      if ((await kvGet<PaymentReview>(this.db, PAYMENT_REVIEW_KEY))?.lastMutation === review) await this.db.kv.delete(PAYMENT_REVIEW_KEY)
+    })
+    await this.refreshCounts()
+    if (!this.state.paymentReview) this.dismissOrderConflict()
+  }
+
+  private record(kinds: EventKind[]) {
+    if (this.state.configured && kinds.length) {
+      void recordOperatorEvents(this.db, kinds, this.state).catch(() => {})
+    }
+  }
+
   private set(p: Partial<SyncState>) {
-    this.state = { ...this.state, ...p }
+    const previous = this.state
+    this.state = { ...previous, ...p }
+    const connection = connectionState(this.state)
+    const events: EventKind[] = []
+    if (connection !== connectionState(previous)) {
+      if (connection === 'offline') events.push('offline')
+      if (connection === 'server') events.push('server_unavailable')
+      if (connection === 'auth') events.push('sign_in_required')
+      if (connection === 'available' && p.lastSyncAt) events.push('server_answered')
+    }
+    if (!previous.blocked && this.state.blocked) events.push('queue_blocked')
+    if (!previous.blockedPayments && this.state.blockedPayments) events.push('payment_blocked')
+    if (this.state.paymentReview?.lastMutation !== previous.paymentReview?.lastMutation) {
+      if (this.state.paymentReview) events.push('payment_review')
+      else events.push('payment_reviewed')
+    }
+    this.record(events)
     this.listeners.forEach((l) => l())
   }
 
@@ -113,8 +148,8 @@ export class SyncEngine {
     if (this.timer || !this.state.configured) return
     this.timer = setInterval(() => void this.sync(), this.pollMs)
     if (typeof window !== 'undefined') {
-      const on = () => { this.set({ online: true }); void this.sync() }
-      const off = () => this.set({ online: false })
+      const on = () => { this.set({ online: true, checkingConnection: true }); void this.sync() }
+      const off = () => this.set({ online: false, checkingConnection: false })
       const vis = () => { if (document.visibilityState === 'visible') void this.sync() }
       window.addEventListener('online', on)
       window.addEventListener('offline', off)
@@ -156,8 +191,12 @@ export class SyncEngine {
   }
 
   async refreshCounts() {
-    const all = await this.db.outbox.toArray()
-    this.set({ pending: all.length, blocked: all.filter((r) => r.blocked).length })
+    const [all, paymentReview] = await this.db.transaction('r', this.db.outbox, this.db.kv, () =>
+      Promise.all([this.db.outbox.orderBy('seq').toArray(), kvGet<PaymentReview>(this.db, PAYMENT_REVIEW_KEY)]))
+    this.set({
+      pending: all.length, blocked: all.filter((r) => r.blocked).length,
+      ...paymentQueueCounts(all), paymentReview,
+    })
   }
 
   sync(): Promise<void> {
@@ -188,6 +227,11 @@ export class SyncEngine {
   }
 
   private async doSync() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.set({ online: false })
+      await this.refreshCounts()
+      return
+    }
     const session = await loadSession(this.db)
     if (!session) {
       await this.refreshCounts()
@@ -212,7 +256,8 @@ export class SyncEngine {
       // запас 5 с на расхождение часов/транзакций; дубли при pull безвредны
       if (needsFullPull) this.again = true
       else await kvSet(this.db, PULL_CURSOR_KEY, { scope, at: new Date(new Date(data.server_time).getTime() - 5000).toISOString() })
-      this.set({ online: true, lastSyncAt: new Date().toISOString(), lastError: fr.stoppedBy === 'network' ? 'Нет связи с сервером' : null, sessionExpired: false })
+      this.set({ online: true, checkingConnection: false, lastSyncAt: new Date().toISOString(),
+        lastError: fr.stoppedBy === 'network' ? 'Не удалось отправить операции на сервер' : null, sessionExpired: false })
     } catch (e) {
       const err = e as ServerError
       if (err.code === 'unauthorized') {
@@ -221,9 +266,10 @@ export class SyncEngine {
           await saveSession(this.db, null)
           return true
         })
-        if (expired) this.set({ sessionExpired: true, lastError: 'Сессия истекла — войдите по PIN' })
+        if (expired) this.set({ sessionExpired: true, checkingConnection: false, lastError: 'Сессия истекла — войдите по PIN' })
       } else {
-        this.set({ lastError: err.message || 'Ошибка синхронизации', online: typeof navigator === 'undefined' ? false : navigator.onLine })
+        this.set({ checkingConnection: false, lastError: err.message || 'Ошибка синхронизации',
+          online: typeof navigator === 'undefined' || navigator.onLine })
       }
     } finally {
       await this.refreshCounts()

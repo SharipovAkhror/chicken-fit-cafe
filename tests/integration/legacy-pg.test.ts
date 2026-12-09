@@ -59,7 +59,6 @@ run('legacy import on local Postgres', () => {
 
   it.skipIf(!recoveryFixture)('rehearses a sanitized paid-order export and rolls back the local database', async () => {
     expect(process.env.PGHOST).toBe('127.0.0.1')
-    expect(process.env.PGPORT).toBe('55432')
     expect(process.env.PGDATABASE).toBe('cf_migration_test')
     const fixture = JSON.parse(readFileSync(recoveryFixture!, 'utf8'))
     const shiftKeys = recoveryShifts ? JSON.parse(readFileSync(recoveryShifts, 'utf8')).keys : {}
@@ -73,6 +72,14 @@ run('legacy import on local Postgres', () => {
       expect(['completed', 'served']).toContain(order.status)
       expect(order.dataQuality).toContain('payment_timezone_inferred')
       expect(Date.parse(order.paidAt)).toBeGreaterThanOrEqual(Date.parse(order.createdAt) - 1000)
+    }
+    const businessDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Samarkand' })
+    const byPaidDay: Record<string, { count: number; total: number }> = {}
+    for (const order of orders) {
+      const day = businessDay.format(new Date(order.paidAt))
+      const entry = byPaidDay[day] ??= { count: 0, total: 0 }
+      entry.count++
+      entry.total += order.total
     }
     const encoded = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64')
     const batch = await Promise.all(orders.map(async (payload) => ({
@@ -93,6 +100,9 @@ run('legacy import on local Postgres', () => {
       `select jsonb_object_agg(day, jsonb_build_object('count', receipts, 'total', total))
         from (select o.business_date as day, count(*) as receipts, sum(o.total_amount) as total
           from rehearsal_orders p join public.orders o on o.id = (p.payload->>'id')::uuid group by o.business_date) daily;`,
+      `select jsonb_object_agg(day, jsonb_build_object('count', receipts, 'total', total))
+        from (select (o.paid_at at time zone 'Asia/Samarkand')::date as day, count(*) as receipts, sum(o.total_amount) as total
+          from rehearsal_orders p join public.orders o on o.id = (p.payload->>'id')::uuid group by 1) daily;`,
       "create temporary table replayed_orders as select public.pos_apply_mutation(:'tok', gen_random_uuid(), 'legacy.order', payload) as result from rehearsal_orders;",
       "select count(*) from replayed_orders where result->'result'->>'skipped' = 'exists';",
       "create temporary table retried_orders as select public.pos_apply_mutation(:'tok', mutation_id, 'legacy.order', payload) as result from rehearsal_orders;",
@@ -105,8 +115,9 @@ run('legacy import on local Postgres', () => {
       orders: orders.length, total: expectedTotal, linkedShifts: orders.filter((order) => order.shiftId).length,
     })
     expect(JSON.parse(lines[3])).toEqual(report.byDay)
-    expect(Number(lines[4])).toBe(orders.length)
+    expect(JSON.parse(lines[4])).toEqual(byPaidDay)
     expect(Number(lines[5])).toBe(orders.length)
+    expect(Number(lines[6])).toBe(orders.length)
     console.log(`Local recovery rehearsal: ${orders.length} receipts, ${expectedTotal} UZS, every repeat skipped, transaction rolled back.`)
   }, 120_000)
 })

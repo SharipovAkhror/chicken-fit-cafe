@@ -1,12 +1,11 @@
 'use client'
 import { ChevronRight, Flame, Layers, Plus, Scale, SlidersHorizontal, UtensilsCrossed } from 'lucide-react'
-import { useState } from 'react'
 import type { MenuItemRow } from '@/data/local-db'
 import { formatUZS } from '@/domain/money'
 import { hasOptions, kindOf, pricePerKgOf } from '@/domain/product'
 
-import { thumbOf } from './photo'
-export { thumbOf }
+import { MenuPhoto } from './MenuPhoto'
+export { thumbOf } from './photo'
 
 /** Один спокойный индикатор типа: иконка + слово, приглушённым цветом. */
 export function TypeIndicator({ item, reserve = true }: { item: MenuItemRow; reserve?: boolean }) {
@@ -24,8 +23,6 @@ export function ProductCard({ item, qty, onAdd, locked, hit, pulse }: {
   item: MenuItemRow; qty: number; onAdd: () => void; locked: boolean; hit?: number; pulse?: number
 }) {
   const k = kindOf(item)
-  const img = thumbOf(item.imageUrl)
-  const [brokenImage, setBrokenImage] = useState<string | null>(null)
   const price = formatUZS(k === 'weighted' ? pricePerKgOf(item) : item.price)
   const unit = k === 'weighted' ? 'сум/кг' : 'сум'
   const configures = k !== 'portion' || hasOptions(item)
@@ -33,9 +30,7 @@ export function ProductCard({ item, qty, onAdd, locked, hit, pulse }: {
   return (
     <button type="button" className="pcard order-product" data-in={qty > 0 || undefined} data-pulse={pulse ? pulse % 2 : undefined} aria-disabled={!canAdd} onClick={() => canAdd && onAdd()}
       aria-label={`${item.nameRu}, ${price} ${unit}${item.available ? '' : ', нет в наличии'}${qty ? `, в заказе ${qty}` : ''}`} title={item.nameRu}>
-      {img && img !== brokenImage && (
-        <img className="pcard-img" src={img} alt="" loading="lazy" decoding="async" onError={() => setBrokenImage(img)} />
-      )}
+      <MenuPhoto className="pcard-img" src={item.imageUrl} alt="" loading="lazy" decoding="async" />
       {/* key={qty}: бейдж «подпрыгивает» на каждом добавлении — подтверждение без звука и тостов */}
       <span className="pcard-body">
         <span className="pcard-name">{item.nameRu}</span>

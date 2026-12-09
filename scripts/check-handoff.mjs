@@ -26,7 +26,13 @@ for (const line of rows) {
 }
 if (issues.size === 0) failures.push('No requirement issues found in docs/verification.md')
 
-for (const file of ['AGENTS.md', 'README.md', 'docs/acceptance.md', 'docs/status.md', 'docs/repository-review.md', 'docs/verification.md']) {
+const handoffFiles = [
+  'AGENTS.md', 'README.md', 'docs/acceptance.md', 'docs/status.md', 'docs/repository-review.md', 'docs/verification.md',
+  'docs/current.md', 'docs/review-current.md', 'docs/review-standard.md', 'docs/review-preview.md',
+  'docs/operator-onboarding.md', 'docs/coffee-cost.md', 'docs/workflow.md', 'docs/integrity-plan.md',
+  'docs/resource-audit.md', 'docs/sales-day-hotfix.md',
+]
+for (const file of handoffFiles) {
   const document = new URL(file, root)
   for (const [, link] of readFileSync(document, 'utf8').matchAll(/\]\(([^\s)]+)\)/g)) {
     if (/^(https?:|mailto:|#)/.test(link)) continue

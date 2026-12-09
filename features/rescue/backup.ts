@@ -69,9 +69,11 @@ export async function restoreBackup(db: LocalDb, file: unknown) {
     && typeof m.price === 'number' && typeof m.unit === 'string' && !legacyMenuIds.has(m.id))
   const categories = new Map(records(f.v2?.categories).filter((c) => c && typeof c.id === 'string' && typeof c.titleRu === 'string').map((c) => [c.id, c]))
   const cutoff = Date.now() - 59 * 86_400_000 // сервер хранит idempotency keys 60 дней после записи
+  const isCatalogDraft = (o: OutboxRow) => o.kind === 'menu.upsert'
+    && o.catalogDraft?.item?.id === o.entityId && typeof o.catalogDraft.categoryTitle === 'string'
   const queue = archivedQueue.filter((o) => o && replayKinds.has(o.kind) && uuidPattern.test(o.mutationId)
     && typeof o.entityId === 'string' && o.payload && o.payload.id === o.entityId && !isObsoleteMenuReconciliation(o)
-    && time(o.createdAt) && Date.parse(o.createdAt) >= cutoff)
+    && time(o.createdAt) && (Date.parse(o.createdAt) >= cutoff || isCatalogDraft(o)))
   const originalSaves = new Set(queue.map((o) => `${o.kind}:${o.entityId}`))
   const [shiftIds, orderIds, menuIds] = await Promise.all([
     Promise.all(shifts.map((s) => uuidv5(`cf:restore:shift:${s.id}`))),
@@ -95,7 +97,17 @@ export async function restoreBackup(db: LocalDb, file: unknown) {
     for (const o of queue) {
       const paymentShiftId = o.kind === 'order.upsert' && o.payload.paymentStatus === 'paid' && o.paymentShiftId &&
         uuidPattern.test(o.paymentShiftId) ? o.paymentShiftId : undefined
-      if (await enqueue(db, o.kind, o.entityId, o.payload, o.mutationId, o.createdAt, paymentShiftId)) result.queued++
+      const draft = isCatalogDraft(o) ? o.catalogDraft : undefined
+      if (await enqueue(db, o.kind, o.entityId, o.payload, o.mutationId, o.createdAt, paymentShiftId, draft)) {
+        if (draft && (o.attempts > 0 || o.blocked)) {
+          await db.outbox.where('mutationId').equals(o.mutationId).modify({
+            attempts: Number.isSafeInteger(o.attempts) && o.attempts > 0 ? o.attempts : 0,
+            blocked: o.blocked === true, catalogRejected: o.catalogRejected === true,
+            lastError: typeof o.lastError === 'string' ? o.lastError : null,
+          })
+        }
+        result.queued++
+      }
     }
     for (const [index, o] of orders.entries()) {
       if (await db.orders.get(o.id)) continue

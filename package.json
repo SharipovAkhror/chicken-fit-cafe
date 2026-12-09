@@ -13,14 +13,15 @@
     "preview:catalog": "node scripts/sync-preview-catalog.mjs",
     "check:access": "node scripts/check-access.mjs",
     "check:handoff": "node scripts/check-handoff.mjs",
+    "verify:work": "node scripts/verify-work.mjs",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:migrations": "bash supabase/tests/run-local.sh",
     "test:pg": "vitest run tests/integration",
     "test:e2e": "node tests/e2e/smoke.mjs",
-    "test:e2e:postgres": "node tests/e2e/delivery-handoff.mjs && node tests/e2e/local-operations.mjs",
-    "check": "npm run check:handoff && npm run lint && npm run typecheck && npm test && npm run build"
+    "test:e2e:postgres": "node tests/e2e/delivery-handoff.mjs && node tests/e2e/local-operations.mjs && node tests/e2e/catalog-ids.mjs && node tests/e2e/catalog-photo-fallback.mjs && node tests/e2e/catalog-storage-rejection.mjs && node tests/e2e/offline-restart.mjs && node tests/e2e/coffee-catalog.mjs",
+    "check": "npm run check:handoff && npm run verify:work && npm run lint && npm run typecheck && npm test && npm run build"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.112.3",

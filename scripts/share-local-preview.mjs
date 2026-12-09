@@ -1,22 +1,59 @@
 import { createServer, request } from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
-const upstream = new URL('http://127.0.0.1:3100')
+const upstream = new URL(process.env.CHICKENFIT_SHARE_UPSTREAM ?? 'http://127.0.0.1:3100')
+if (!['http://127.0.0.1:3100/', 'http://127.0.0.1:3159/'].includes(upstream.href)) throw new Error('Review upstream must be a local fixture app.')
+const hostedOrigin = process.env.CHICKENFIT_SHARE_ORIGIN
+if (hostedOrigin && !/^https:\/\/[a-z0-9-]+\.vercel\.run$/.test(hostedOrigin)) throw new Error('Specify the exact sandbox origin.')
+const listenHost = hostedOrigin ? '0.0.0.0' : '127.0.0.1'
 const port = 3102
 const username = 'review'
-const accessFile = join(process.env.LOCALAPPDATA ?? '', 'ChickenFitPreview', 'review-access.json')
+const reviewDir = join(process.env.LOCALAPPDATA || join(homedir(), '.local', 'share'), 'ChickenFitPreview')
+const accessFile = join(reviewDir, 'review-access.json')
 const prior = process.argv.includes('--resume') ? JSON.parse(await readFile(accessFile, 'utf8')) : null
 const password = prior?.password ?? randomBytes(12).toString('base64url')
-const until = prior ? Date.parse(prior.expiresAt) : Date.now() + 4 * 3600_000
+const until = prior ? Date.parse(prior.expiresAt) : Date.now() + (hostedOrigin ? 45 * 60_000 : 4 * 3600_000)
 if (!/^[A-Za-z0-9_-]{16}$/.test(password) || !Number.isFinite(until) || until <= Date.now()) throw new Error('Review access expired.')
 const cookieValue = createHash('sha256').update('chickenfit-review-session:').update(password).digest('base64url')
 const cookie = '__Host-cf-review'
 const access = 'Basic ' + Buffer.from(`${username}:${password}`).toString('base64')
 const equals = (a, b) => typeof a === 'string' && a.length === b.length &&
   timingSafeEqual(Buffer.from(a, 'latin1'), Buffer.from(b, 'latin1'))
-const paths = /^\/(?:pos\/?$|kds\/?$|_next\/|menu\/|pos-mark[.-]|pos\.webmanifest$|api\/pos-notice$|rest\/v1\/rpc\/|storage\/v1\/object\/)/
+const paths = /^\/(?:pos\/?$|backup\/?$|kds\/?$|_next\/|menu\/|pos-mark[.-]|pos-offline\.js$|pos\.webmanifest$|api\/pos-notice$|rest\/v1\/rpc\/|storage\/v1\/object\/)/
+const screenshotNames = {
+  'windows.png': 'Касса Windows',
+  'portrait.png': 'Касса в вертикальном режиме',
+  'first-run.png': 'Первый запуск и PIN',
+  'phone.png': 'Заказ на телефоне',
+  'history.png': 'История с двух устройств',
+  'offline.png': 'Касса без интернета',
+  'coffee.png': 'Выбор размера кофе',
+  'reports.png': 'Отчёт о продажах',
+}
+
+function sendGallery(outgoing, path) {
+  if (path === '/review' || path === '/review/') {
+    outgoing.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    })
+    outgoing.end(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Chicken Fit · Скриншоты</title>
+      <style>body{font:16px system-ui;margin:18px auto;padding:0 16px;max-width:960px;background:#fbf1e6;color:#302820}img{width:100%;height:auto;border:1px solid #c3b5a9}</style>
+      <h1>Chicken Fit · Скриншоты</h1><p><a href="/pos">Открыть тестовую кассу</a> · <a href="/review/capture.json">Коммит и хеши снимков</a></p>
+      ${Object.entries(screenshotNames).map(([name, label]) => `<section><h2>${label}</h2><a href="/review/${name}"><img src="/review/${name}" loading="lazy" alt="${label}"></a></section>`).join('')}</html>`)
+    return
+  }
+  const name = path.slice('/review/'.length)
+  if (name !== 'capture.json' && !Object.hasOwn(screenshotNames, name)) { outgoing.writeHead(404); outgoing.end(); return }
+  void readFile(join(reviewDir, 'screenshots', name)).then(
+    (bytes) => { outgoing.writeHead(200, { 'Content-Type': name === 'capture.json' ? 'application/json' : 'image/png' }); outgoing.end(bytes) },
+    () => { outgoing.writeHead(404); outgoing.end() },
+  )
+}
 
 function authorize(outgoing) {
   outgoing.setHeader('Set-Cookie', `${cookie}=${cookieValue}; Path=/; Max-Age=${Math.max(0, Math.floor((until - Date.now()) / 1000))}; Secure; HttpOnly; SameSite=Lax`)
@@ -47,8 +84,9 @@ const server = createServer((incoming, outgoing) => {
   outgoing.setHeader('X-Robots-Tag', 'noindex, nofollow')
   if (Date.now() >= until) { outgoing.writeHead(410); return outgoing.end('Review expired.') }
   const host = incoming.headers.host ?? ''
-  const site = host === `127.0.0.1:${port}` ? `http://${host}`
-    : /^[a-z0-9-]+\.trycloudflare\.com$/i.test(host) ? `https://${host}` : null
+  const site = hostedOrigin ? (hostedOrigin === `https://${host}` ? hostedOrigin : null)
+    : host === `127.0.0.1:${port}` ? `http://${host}`
+      : /^[a-z0-9-]+\.trycloudflare\.com$/i.test(host) ? `https://${host}` : null
   if (!site || (incoming.headers.origin && incoming.headers.origin !== site)) {
     outgoing.writeHead(403)
     return outgoing.end('Invalid origin.')
@@ -77,6 +115,10 @@ const server = createServer((incoming, outgoing) => {
     return outgoing.end('Private Chicken Fit review.')
   }
   if (basic) authorize(outgoing)
+  if (url.pathname === '/review' || url.pathname.startsWith('/review/')) {
+    if (incoming.method !== 'GET') { outgoing.writeHead(405); return outgoing.end() }
+    return sendGallery(outgoing, url.pathname)
+  }
   if (url.pathname !== '/' && !paths.test(url.pathname)) {
     outgoing.writeHead(404)
     return outgoing.end('Not found.')
@@ -103,9 +145,10 @@ const server = createServer((incoming, outgoing) => {
   incoming.pipe(proxy)
 })
 
-await new Promise((resolve, reject) => server.listen(port, '127.0.0.1', resolve).once('error', reject))
+await mkdir(reviewDir, { recursive: true })
+await new Promise((resolve, reject) => server.listen(port, listenHost, resolve).once('error', reject))
 await writeFile(accessFile, JSON.stringify({
   username, password, expiresAt: new Date(until).toISOString(),
-}, null, 2), 'utf8')
+}, null, 2), { encoding: 'utf8', mode: 0o600 })
 setTimeout(() => server.close(), until - Date.now()).unref()
-console.log(`Protected review gateway on 127.0.0.1:${port}`)
+console.log(`Protected review gateway on ${listenHost}:${port}`)

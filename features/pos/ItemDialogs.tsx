@@ -4,7 +4,7 @@ import { Delete, Minus, Plus, Scale, Trash2, Undo2 } from 'lucide-react'
 import { MAX_GRAMS, MAX_QTY, baseName, gramsOf, isPriceOverridden, lineTotal, weighLine, type CartItem, type WeightEntry } from '@/domain/cart'
 import { NAME_MAX, normalizeName, validateProduct, type ExistingItem } from '@/domain/product-form'
 import { formatUZS } from '@/domain/money'
-import { KIND_LABEL, optionsNote, type ProductKind, type ProductOptions } from '@/domain/product'
+import { KIND_LABEL, optionsNote, pricedVariantPrice, type PricedVariant, type ProductKind, type ProductOptions } from '@/domain/product'
 import type { TableRow } from '@/data/local-db'
 import { Modal } from './common'
 
@@ -255,13 +255,37 @@ export function QuickProductDialog({ cats, defaultCat, canSave, existing, onClos
 }
 
 /** Модификаторы порционного товара. Только варианты — одно нажатие добавляет. */
-export function OptionsDialog({ name, opts, onClose, onAdd }: { name: string; opts: ProductOptions; onClose: () => void; onAdd: (note: string) => void }) {
-  const [variant, setVariant] = useState<string | null>(opts.variants?.[0] ?? null)
+export function OptionsDialog({ name, price, opts, onClose, onAdd }: {
+  name: string; price: number; opts: ProductOptions; onClose: () => void
+  onAdd: (note: string, priced?: PricedVariant) => void
+}) {
+  const [variant, setVariant] = useState<string | null>(opts.pricedVariants?.[0]?.id ?? opts.variants?.[0] ?? null)
   const [extras, setExtras] = useState<string[]>([])
   const instant = !opts.extras?.length
+  const priced = opts.pricedVariants?.find((option) => option.id === variant)
   return (
     <Modal title={name} onClose={onClose}>
-      {instant ? (
+      {opts.pricedVariants?.length ? (
+        <div className="grid gap-3">
+          <div className="grid grid-cols-2 gap-2" role={instant ? undefined : 'radiogroup'} aria-label="Вариант и цена">
+            {opts.pricedVariants.map((option) => (
+              <button type="button" key={option.id} className="btn btn-lg" role={instant ? undefined : 'radio'}
+                aria-checked={instant ? undefined : variant === option.id}
+                onClick={() => instant ? onAdd('', option) : setVariant(option.id)}>
+                {option.label} · {formatUZS(pricedVariantPrice(price, option))} сум
+              </button>
+            ))}
+          </div>
+          {!instant && (
+            <>
+              <Variants opts={{ extras: opts.extras }} variant={null} setVariant={setVariant} extras={extras} setExtras={setExtras} />
+              {priced && <button type="button" className="btn btn-lg btn-primary w-full" onClick={() => onAdd(optionsNote(null, extras), priced)}>
+                Добавить · {formatUZS(pricedVariantPrice(price, priced))} сум
+              </button>}
+            </>
+          )}
+        </div>
+      ) : instant ? (
         <div className="grid grid-cols-2 gap-2">
           {opts.variants?.map((v) => <button key={v} className="btn btn-lg" onClick={() => onAdd(v)}>{v}</button>)}
         </div>

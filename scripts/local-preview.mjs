@@ -8,12 +8,13 @@ import { Client, Pool } from 'pg'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const host = '127.0.0.1'
-const isolated = process.argv.includes('--isolated')
-const uiPort = isolated ? 3110 : 3100
-const rpcPort = isolated ? 3111 : 3101
+const demoSales = process.argv.includes('--demo-sales')
+const isolated = process.argv.includes('--isolated') || demoSales
+const uiPort = demoSales ? 3159 : isolated ? 3110 : 3100
+const rpcPort = uiPort + 1
 const ui = `http://${host}:${uiPort}`
 const rpcOrigin = `http://${host}:${rpcPort}`
-const database = isolated ? 'cf_preview_isolated' : 'cf_preview'
+const database = demoSales ? 'cf_preview_demo_sales' : isolated ? 'cf_preview_isolated' : 'cf_preview'
 const home = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'ChickenFitPreview')
 const externalPassword = process.env.CHICKENFIT_PREVIEW_PG_PASSWORD
 const port = Number(process.env.CHICKENFIT_PREVIEW_PG_PORT ?? 55432)
@@ -23,7 +24,7 @@ const password = externalPassword ?? (await readFile(join(home, 'postgres-passwo
   throw new Error('Локальный PostgreSQL ещё не настроен. См. docs/setup.md.')
 })).trim()
 const connection = { host, port, user: 'postgres', password, connectionTimeoutMillis: 2000 }
-const photoProfile = isolated ? 'photos-isolated' : 'photos'
+const photoProfile = demoSales ? 'photos-demo-sales' : isolated ? 'photos-isolated' : 'photos'
 const photoDir = join(home, port === 55432 ? photoProfile : `${photoProfile}-${port}`)
 await mkdir(photoDir, { recursive: true })
 
@@ -77,6 +78,11 @@ try {
     await init.query("insert into local_preview.applied values ('preview-catalog-v1')")
     await init.query('commit')
   }
+  if (demoSales) {
+    await init.query('begin')
+    await init.query(await readFile(join(root, 'scripts', 'demo-sales.sql'), 'utf8'))
+    await init.query('commit')
+  }
 } catch (error) {
   await init.query('rollback')
   throw error
@@ -109,6 +115,7 @@ const signatures = {
   rescue_store_snapshot: ['p_snapshot'],
   rescue_save_report: ['p_token', 'p_sha256', 'p_report'],
   rescue_verify: ['p_token'],
+    rescue_verify_receipts: ['p_token', 'p_receipts'],
   public_menu: [],
 }
 
@@ -200,11 +207,14 @@ const server = createServer(async (req, res) => {
 
 await new Promise((resolve, reject) => server.listen(rpcPort, host, resolve).once('error', reject))
 const nextCli = join(root, 'node_modules', 'next', 'dist', 'bin', 'next')
-const revision = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).stdout?.trim()
+const archiveRevision = process.env.CHICKENFIT_PREVIEW_REVISION
+if (archiveRevision && !/^[a-f0-9]{40}$/.test(archiveRevision)) throw new Error('Preview revision must be the full archived commit SHA.')
+const revision = archiveRevision?.slice(0, 7) ?? spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true }).stdout?.trim()
 const childOptions = { cwd: root, stdio: 'inherit', windowsHide: true, env: {
   ...process.env, CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW: '1', NEXT_TELEMETRY_DISABLED: '1',
   CHICKENFIT_PREVIEW_RPC_PORT: String(rpcPort),
   CHICKENFIT_PREVIEW_ISOLATED: isolated ? '1' : '0',
+  CHICKENFIT_PREVIEW_DEMO_SALES: demoSales ? '1' : '0',
   NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION: revision || '',
   NEXT_PUBLIC_SUPABASE_URL: rpcOrigin, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_local_preview',
 } }

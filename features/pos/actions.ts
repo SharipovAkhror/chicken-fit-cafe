@@ -4,7 +4,7 @@ import { computeTotals, mergeCarts, type CartItem } from '@/domain/cart'
 import { isActive, operationalShiftCutoff, prepaidOf, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
 import type { LocalDb, MenuItemRow } from '@/data/local-db'
 import { readKitchenTickets, writeKitchenTickets } from '@/data/kitchen'
-import { enqueue, hasPendingMerge, mutationEntityIds } from '@/data/outbox'
+import { catalogDraftExpired, enqueue, hasPendingMerge, mutationEntityIds } from '@/data/outbox'
 import { orderToPayload, shiftToPayload } from '@/data/mappers'
 import { getShiftAlias, resolveShiftId } from '@/data/shift-aliases'
 import { getEngine } from '@/features/app/runtime'
@@ -258,6 +258,15 @@ export async function markPrecheck(db: LocalDb, o: Order): Promise<Order> {
 
 export type MenuItemInput = Omit<MenuItemRow, 'isDeleted' | 'needsReview' | 'sortOrder'>
 
+function menuPayload(row: MenuItemInput, categoryTitle: string, writeImage: boolean) {
+  return {
+    id: row.id, nameRu: row.nameRu, categoryId: row.categoryId, categoryTitle, price: row.price,
+    ...(writeImage ? { imageUrl: row.imageUrl ?? '' } : {}),
+    isKitchen: row.isKitchen, available: row.available, kind: row.kind, unit: row.unit, pricePerKg: row.pricePerKg ?? null,
+    weight: row.weight ?? null, options: row.options ?? null,
+  }
+}
+
 /** Создать/изменить блюдо: локально + menu.upsert в outbox (из редактора меню и из заказа). */
 export async function saveMenuItem(db: LocalDb, row: MenuItemInput, categoryTitle: string, existing: MenuItemRow | null): Promise<MenuItemRow> {
   const full = await db.transaction('rw', db.menu, db.categories, db.outbox, async () => {
@@ -271,9 +280,7 @@ export async function saveMenuItem(db: LocalDb, row: MenuItemInput, categoryTitl
       await db.categories.put({ id: next.categoryId, titleRu: categoryTitle, sortOrder: 99, isActive: true })
     }
     await enqueue(db, 'menu.upsert', next.id, {
-      id: next.id, nameRu: next.nameRu, categoryId: next.categoryId, categoryTitle, price: next.price, imageUrl: next.imageUrl ?? '',
-      isKitchen: next.isKitchen, available: next.available, kind: next.kind, unit: next.unit, pricePerKg: next.pricePerKg ?? null,
-      weight: next.weight ?? null, options: next.options ?? null, ...(current ? {} : { sortOrder: next.sortOrder }),
+      ...menuPayload(next, categoryTitle, true), ...(current ? {} : { sortOrder: next.sortOrder }),
     })
     return next
   })
@@ -281,8 +288,49 @@ export async function saveMenuItem(db: LocalDb, row: MenuItemInput, categoryTitl
   return full
 }
 
+/** Keep the accepted catalog visible while a durable editor draft waits for its own acknowledgement. */
+export async function stageMenuItem(db: LocalDb, row: MenuItemInput, categoryTitle: string, existing: MenuItemRow | null): Promise<string> {
+  const mutationId = await db.transaction('rw', db.menu, db.outbox, async () => {
+    const current = await db.menu.get(row.id)
+    if (existing && (!current || current.isDeleted)) throw new Error('Блюдо уже убрано из меню.')
+    const queue = (await db.outbox.where('entityId').equals(row.id).toArray()).filter((entry) => entry.kind === 'menu.upsert')
+    const pending = queue.find((entry) => entry.catalogDraft)
+    const imageChanged = (row.imageUrl ?? '') !== (existing?.imageUrl ?? '')
+    const writeImage = imageChanged || (!!pending && 'imageUrl' in pending.payload)
+    const payload = menuPayload(row, categoryTitle, writeImage)
+    if (pending && catalogDraftExpired(pending.createdAt)) {
+      throw new Error('Срок безопасного повтора истёк. Сверьте блюдо с рабочим меню.')
+    }
+    if (pending && !(pending.blocked && pending.catalogRejected)) {
+      const { sortOrder: priorSortOrder, ...prior } = pending.payload
+      void priorSortOrder
+      if (JSON.stringify(prior) !== JSON.stringify(payload)) {
+        throw new Error('Предыдущее сохранение ждёт ответа. Дождитесь синхронизации перед новой правкой.')
+      }
+      if (pending.blocked) await db.outbox.update(pending.seq!, { blocked: false, attempts: 0, nextAttemptAt: 0, lastError: null })
+      return pending.mutationId
+    }
+    if (queue.some((entry) => entry !== pending)) {
+      throw new Error('Другая правка блюда ждёт синхронизации.')
+    }
+    const sortOrder = current?.sortOrder ?? pending?.catalogDraft?.item.sortOrder
+      ?? Math.max(0, ...(await db.menu.where('categoryId').equals(row.categoryId ?? '').toArray()).map((i) => i.sortOrder)) + 1
+    const item = { ...row, sortOrder, isDeleted: false, needsReview: false }
+    const id = uuidv4()
+    if (pending) await db.outbox.delete(pending.seq!)
+    await enqueue(db, 'menu.upsert', row.id, { ...payload, ...(current ? {} : { sortOrder }) },
+      id, undefined, undefined, { item, categoryTitle })
+    return id
+  })
+  getEngine().kick()
+  return mutationId
+}
+
 export async function updateMenuItem(db: LocalDb, id: string, patch: Pick<Partial<MenuItemRow>, 'available' | 'isDeleted' | 'needsReview'>): Promise<void> {
   await db.transaction('rw', db.menu, db.outbox, async () => {
+    if ((await db.outbox.where('entityId').equals(id).toArray()).some((entry) => entry.catalogDraft)) {
+      throw new Error('В меню уже есть черновик этого блюда. Сначала завершите его сохранение.')
+    }
     if (!(await db.menu.update(id, patch))) throw new Error('Блюдо не найдено.')
     await enqueue(db, 'menu.upsert', id, { id, ...patch })
   })

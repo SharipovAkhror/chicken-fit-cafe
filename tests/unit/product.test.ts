@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { kindOf, stationOf, optionsOf, hasOptions, pricePerKgOf, optionsNote, parseList } from '@/domain/product'
+import { kindOf, stationOf, optionsOf, hasOptions, pricePerKgOf, optionsNote, parseList, pricedVariantPrice } from '@/domain/product'
 import { needsSideChoice } from '@/domain/garnish'
+import { validateProduct, type ProductDraft } from '@/domain/product-form'
 import menu from '@/content/menu.json'
 
 const row = (o: Partial<Parameters<typeof kindOf>[0]> & { id: string }) => ({ nameRu: o.id, price: 10000, ...o })
@@ -51,5 +52,36 @@ describe('типы товаров', () => {
     expect(count('side_mix')).toBeGreaterThanOrEqual(1)
     expect(count('with_side')).toBeGreaterThanOrEqual(3)
     expect(count('portion')).toBeGreaterThan(20)
+  })
+  it('кофе: утверждённые цены M, L и XL в локальном каталоге', () => {
+    const coffee = menu.categories.find((category) => category.id === 'coffee')!
+    const prices = Object.fromEntries(coffee.items.map((item) => [
+      item.id,
+      Object.fromEntries('options' in item ? item.options.pricedVariants.map((option) => [option.label, pricedVariantPrice(item.price, option)]) : []),
+    ]))
+    expect(prices).toEqual({
+      'coffee-americano': { M: 15000, L: 17000, XL: 20000 },
+      'coffee-espresso': { M: 15000, L: 17000, XL: 20000 },
+      'coffee-double-espresso': { M: 19000, L: 21000, XL: 24000 },
+      'coffee-cappuccino': { M: 19000, L: 21000, XL: 24000 },
+      'coffee-latte': { M: 19000, L: 21000, XL: 24000 },
+      'coffee-flat-white': { M: 19000, L: 21000, XL: 24000 },
+      'coffee-macchiato': { M: 19000, L: 21000, XL: 24000 },
+      'coffee-iced': { M: 19000, L: 21000, XL: 24000 },
+    })
+    expect(stationOf(row({ id: 'coffee-espresso', categoryId: 'coffee' }))).toBe('bar')
+  })
+  it('редактор проверяет совместимость, уникальность и суммы ценовых вариантов', () => {
+    const base = { id: 'm', label: 'M', surcharge: 0 }
+    const large = { id: 'l', label: 'L', surcharge: 2000 }
+    const draft: ProductDraft = { name: 'Эспрессо', categoryId: 'coffee', kind: 'portion', price: 15000, pricedVariants: [base, large] }
+    expect(validateProduct(draft, [])).toEqual({})
+    expect(validateProduct({ ...draft, kind: 'weighted' }, []).options).toBeTruthy()
+    expect(validateProduct({ ...draft, variants: ['Обычный'] }, []).options).toBeTruthy()
+    expect(validateProduct({ ...draft, pricedVariants: [base, { ...large, label: ' m ' }] }, []).options).toBeTruthy()
+    expect(validateProduct({ ...draft, pricedVariants: [base, { ...large, id: base.id }] }, []).options).toBeTruthy()
+    expect(validateProduct({ ...draft, pricedVariants: [large] }, []).options).toBeTruthy()
+    expect(validateProduct({ ...draft, pricedVariants: [base, { ...large, surcharge: 0.5 }] }, []).options).toBeTruthy()
+    expect(validateProduct({ ...draft, price: 50_000_000 }, []).options).toBeTruthy()
   })
 })

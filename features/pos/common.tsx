@@ -2,8 +2,7 @@
 import { Cloud, CloudOff, Delete, RefreshCw, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useSyncState, getEngine } from '@/features/app/runtime'
-import { retryBlocked } from '@/data/outbox'
-import { getDb } from '@/data/local-db'
+import { connectionState, operatorSyncStatus } from '@/data/operator-reliability'
 import { formatUZS } from '@/domain/money'
 import type { KeyboardEvent, ReactNode } from 'react'
 
@@ -11,47 +10,46 @@ export function Money({ v, className }: { v: number; className?: string }) {
   return <span className={className}>{formatUZS(v)}<span className="muted" style={{ fontSize: '.8em' }}>&nbsp;сум</span></span>
 }
 
-export function OrderConflictNotice() {
-  const { orderConflict } = useSyncState()
-  if (!orderConflict) return null
+export function OperatorSyncNotice() {
+  const state = useSyncState()
+  const { orderConflict, paymentReview, blockedPayments } = state
+  const { tone, action } = operatorSyncStatus(state)
+  if (!orderConflict && !action) return null
+  const reviewPayment = !!paymentReview || !!blockedPayments
   return (
     <div className="notices">
-      <div className="banner banner-danger flex flex-wrap items-center justify-between gap-2" role="alert">
-        <span>{orderConflict}</span>
-        <button className="btn" onClick={getEngine().dismissOrderConflict}>Понятно</button>
+      <div className={`banner banner-${tone === 'danger' ? 'danger' : 'warn'} flex flex-wrap items-center justify-between gap-2`}
+        role={tone === 'danger' ? 'alert' : 'status'}>
+        <div>
+          {orderConflict && <p>{orderConflict}</p>}
+          {reviewPayment && <p>Оплат ждут исправления · {blockedPayments ?? 0}. Оплат требуют сверки после ответа сервера · {paymentReview?.count ?? 0}.</p>}
+          {action && <p>{action}</p>}
+        </div>
+        {paymentReview ? <button type="button" className="btn" onClick={() => void getEngine().acknowledgePaymentReview(paymentReview.lastMutation)}>Расчёты сверены</button>
+          : orderConflict && <button type="button" className="btn" onClick={getEngine().dismissOrderConflict}>Понятно</button>}
       </div>
+    </div>
+  )
+}
+
+export function SyncSignInNotice() {
+  const state = useSyncState()
+  const connection = connectionState(state)
+  if (connection !== 'auth' && connection !== 'offline') return null
+  return (
+    <div className="notices">
+      <p className="banner banner-warn" role="status">Подключите интернет и войдите по PIN. Сохранённые операции остаются на устройстве.</p>
     </div>
   )
 }
 
 /** Состояние синхронизации. compact — только значок (телефон), текст остаётся в aria-label/title. */
 export function SyncBadge({ compact = false }: { compact?: boolean }) {
-  const s = useSyncState()
+  const { label, tone } = operatorSyncStatus(useSyncState())
   const className = compact ? 'chip sync-icon' : 'chip'
-  if (s.orderConflict) {
-    return (
-      <span className={className} style={{ color: 'var(--danger)' }} aria-label="Заказ требует сверки" title="Заказ требует сверки">
-        <TriangleAlert size={16} aria-hidden />
-        {!compact && <span>Нужна сверка</span>}
-      </span>
-    )
-  }
-  if (s.configured && s.blocked > 0) {
-    const label = `Ошибка синхронизации (${s.blocked}). Повторить`
-    return (
-      <button className={className} style={{ color: 'var(--danger)' }} onClick={() => retryBlocked(getDb()).then(() => getEngine().sync())}
-        aria-label={label} title={label}>
-        <TriangleAlert size={16} aria-hidden />{!compact && <span>{label}</span>}
-      </button>
-    )
-  }
-  const [Icon, color, label] = !s.configured ? [CloudOff, 'var(--warning)', 'Только локально']
-    : !s.online || s.lastError ? [CloudOff, 'var(--warning)', `Офлайн${s.pending ? ` · в очереди ${s.pending}` : ''}`]
-    : s.pending > 0 || s.syncing ? [RefreshCw, 'var(--info)', `Отправка${s.pending ? ` · ${s.pending}` : ''}`]
-    : !s.lastSyncAt ? [RefreshCw, 'var(--info)', 'Проверяем связь']
-    : [Cloud, 'var(--success)', 'Синхронизировано']
+  const Icon = { success: Cloud, info: RefreshCw, warning: CloudOff, danger: TriangleAlert }[tone]
   return (
-    <span className={className} role="status" style={{ color }} aria-label={compact ? label : undefined} title={label}>
+    <span className={className} role="status" style={{ color: `var(--${tone})` }} aria-label={compact ? label : undefined} title={label}>
       <Icon size={16} aria-hidden />{!compact && <span>{label}</span>}
     </span>
   )

@@ -7,7 +7,7 @@ import { ArrowLeft, ArrowRightLeft, Ban, CheckCircle2, ChefHat, Clock3, Coffee, 
 import { addItem, baseName, cartCount, gramsOf, isPriceOverridden, lineTotal, setQty, updateLine } from '@/domain/cart'
 import { PAYMENT_LABEL, TYPE_LABEL, amountDue, displayStatus, isActive, isClosed, prepaidOf, type Order, type PaymentMethod } from '@/domain/order'
 import { formatUZS } from '@/domain/money'
-import { kindOf, optionsOf, hasOptions, pricePerKgOf, type ProductOptions } from '@/domain/product'
+import { kindOf, optionsOf, hasOptions, pricedVariantPrice, pricePerKgOf, type ProductOptions } from '@/domain/product'
 import { PORTION, portionOf, type PortionSize } from '@/domain/garnish'
 import type { MenuItemRow } from '@/data/local-db'
 import { useRuntime, useSyncState } from '@/features/app/runtime'
@@ -472,9 +472,10 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
         }} />
       )}
       {pending?.kind === 'options' && (
-        <OptionsDialog name={pending.item.nameRu} opts={optionsOf(pending.item)} onClose={() => setPending(null)} onAdd={(note) => {
+        <OptionsDialog name={pending.item.nameRu} price={pending.item.price} opts={optionsOf(pending.item)} onClose={() => setPending(null)} onAdd={(note, priced) => {
           const m = pending.item
-          add({ id: m.id, name: m.nameRu, price: m.price, category: m.categoryId ?? undefined, isKitchen: m.isKitchen ?? undefined, notes: note || undefined })
+          add({ id: m.id, name: priced ? `${m.nameRu} (${priced.label})` : m.nameRu, price: priced ? pricedVariantPrice(m.price, priced) : m.price,
+            pricedVariantId: priced?.id, category: m.categoryId ?? undefined, isKitchen: m.isKitchen ?? undefined, notes: note || undefined })
           setPending(null)
         }} />
       )}

@@ -40,6 +40,7 @@ export interface Api {
   storeSnapshot(snapshot: unknown): Promise<{ id: string; duplicate: boolean }>
   saveRescueReport(token: string, sha256: string, report: unknown): Promise<void>
   rescueVerify(token: string): Promise<{ orders_by_day: Record<string, { count: number; total: number }>; orders: number; shifts: number }>
+  rescueVerifyReceipts(token: string, receipts: Array<{ id: string; legacy_id: string; total: number; payment_status: string; paid_day: string | null }>): Promise<{ checked: number; missing: number; conflicting: number }>
   reportShift(token: string, shiftId: string): Promise<Record<string, unknown>>
   reportSales(token: string, from: string, to: string): Promise<Record<string, unknown>>
   subscribe(onChange: (e: { entity: string; id: string; op: string }) => void): () => void
@@ -92,6 +93,7 @@ export const supabaseApi: Api = {
   storeSnapshot: (snapshot) => rpc('rescue_store_snapshot', { p_snapshot: snapshot }),
   saveRescueReport: (token, sha256, report) => rpc('rescue_save_report', { p_token: token, p_sha256: sha256, p_report: report }),
   rescueVerify: (token) => rpc('rescue_verify', { p_token: token }),
+  rescueVerifyReceipts: (token, receipts) => rpc('rescue_verify_receipts', { p_token: token, p_receipts: receipts }),
   reportShift: (token, shiftId) => rpc('report_shift', { p_token: token, p_shift_id: shiftId }),
   reportSales: (token, from, to) => rpc('report_sales', { p_token: token, p_from: from, p_to: to }),
   subscribe(onChange) {

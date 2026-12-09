@@ -1,6 +1,7 @@
 import menuJson from '@/content/menu.json'
 import { DEFAULT_LOCALE, type Locale } from '@/lib/i18n'
 import { supabase } from '@/lib/supabase'
+import type { PricedVariant } from '@/domain/product'
 
 /** Строка либо объект переводов. ru обязателен, uz/en могут отсутствовать. */
 export type Localized = string | { ru: string; uz?: string; en?: string }
@@ -21,6 +22,7 @@ export type MenuItem = {
   protein?: number
   fat?: number
   carbs?: number
+  options?: { pricedVariants?: PricedVariant[] }
 }
 
 export type MenuCategory = {
@@ -62,6 +64,7 @@ type DbItem = {
   id: string; category_id: string; name_ru: string; name_uz?: string | null; name_en?: string | null; description_ru?: string | null
   price: number; price_per_kg?: number | null; unit?: string | null; image_url?: string | null; available?: boolean | null
   weight?: number | null; kcal?: number | null; sort_order: number
+  priced_variants?: PricedVariant[] | null
 }
 
 /**
@@ -91,6 +94,7 @@ export function mergeLiveMenu(base: Menu, db: { categories: DbCategory[]; items:
       description: m.description_ru ? { ru: m.description_ru } : j?.description,
       price: kg ? Number(m.price_per_kg ?? m.price) : Number(m.price),
       unit: kg ? 'kg' : undefined,
+      options: m.priced_variants === undefined ? j?.options : m.priced_variants ? { pricedVariants: m.priced_variants } : undefined,
       image: m.image_url || j?.image || '',
       available: m.available !== false,
       weight: m.weight ?? j?.weight,

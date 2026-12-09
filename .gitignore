@@ -8,6 +8,7 @@ node_modules
 .next/
 .next-preview/
 .next-preview-isolated/
+.next-preview-demo-sales/
 next-env.d.ts
 .vercel/
 *.tsbuildinfo

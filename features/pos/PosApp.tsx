@@ -16,7 +16,7 @@ import { DeliveryDesk } from './DeliveryDesk'
 import { DebtsView } from './DebtsView'
 import { HistoryView } from './HistoryView'
 import { MenuAdminView } from './MenuAdminView'
-import { OrderConflictNotice, SyncBadge } from './common'
+import { OperatorSyncNotice, SyncBadge, SyncSignInNotice } from './common'
 import { PosClock } from './PosClock'
 import { PrintArea } from './print'
 import { UpdateBanner } from './UpdateBanner'
@@ -46,12 +46,12 @@ function Themed({ children }: { children: React.ReactNode }) {
 function Gate() {
   const { ready, session } = useRuntime()
   if (!ready) return null
-  return session ? <PosApp /> : <PinLogin />
+  return session ? <PosApp /> : <><SyncSignInNotice /><PinLogin /></>
 }
 function KitchenGate() {
   const { ready, session, logout } = useRuntime()
   if (!ready) return null
-  if (!session) return <PinLogin kitchen />
+  if (!session) return <><SyncSignInNotice /><PinLogin kitchen /></>
   return (
     <div className="min-h-dvh flex flex-col">
       <header className="page-head">
@@ -160,7 +160,7 @@ function PosApp() {
           </div>
         </header>
         <main className="shell-content" style={{ minWidth: 0 }}>
-          <OrderConflictNotice />
+          <OperatorSyncNotice />
           {role !== 'kitchen' && <ShiftConflictNotices />}
           {!current && (
             <div className="notices empty:hidden">

@@ -47,6 +47,8 @@ export type OutboxRow = {
   payload: Record<string, unknown>
   /** The till's selected payment shift. The queued payload can still name the original shift. */
   paymentShiftId?: string
+  catalogDraft?: { item: MenuItemRow; categoryTitle: string }
+  catalogRejected?: boolean
   createdAt: string
   attempts: number
   nextAttemptAt: number

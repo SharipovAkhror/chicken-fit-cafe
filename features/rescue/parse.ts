@@ -63,17 +63,28 @@ const int = (v: Json): number | null => { const n = num(v); return n === null ? 
 const str = (v: Json): string | null => (typeof v === 'string' && v.length > 0 ? v : null)
 const loc = (v: Json, lang: 'ru' | 'uz' | 'en'): string | null => (typeof v === 'string' ? (lang === 'ru' ? v : null) : v && typeof v === 'object' ? str(v[lang]) : null)
 
-function legacyPaymentDate(value: Json): { at: string; receiptTime: boolean } | null {
+function legacyTimestamp(value: Json): { at: string; receiptTime: boolean } | null {
   const raw = str(value)?.trim()
   if (!raw) return null
   const receipt = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2}:\d{2})$/.exec(raw)
-  if (!receipt) return Number.isFinite(Date.parse(raw)) ? { at: raw, receiptTime: false } : null
-  const [, day, month, year, time] = receipt
-  const wallTime = `${year}-${month}-${day}T${time}`
-  const calendar = new Date(wallTime + 'Z')
-  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 19) !== wallTime) return null
-  // The v1 receipt stores the till's wall time without an offset. This cafe uses Samarkand time.
-  return { at: wallTime + '+05:00', receiptTime: true }
+  const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(raw)
+  if (!receipt && !iso) return null
+  const date = receipt ? `${receipt[3]}-${receipt[2]}-${receipt[1]}` : iso![1]
+  if (date.startsWith('0000-')) return null
+  const time = (receipt?.[4] ?? iso?.[2] ?? '00:00:00').replace(/(\.\d{3})\d+$/, '$1')
+  const wallTime = `${date}T${time.length === 5 ? time + ':00' : time}`
+  const seconds = wallTime.slice(0, 19)
+  const calendar = new Date(seconds + 'Z')
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 19) !== seconds) return null
+  // The till recorded local wall time when the source did not include an offset.
+  const offset = iso?.[3]
+  if (offset && offset.toUpperCase() !== 'Z') {
+    const hours = Number(offset.slice(1, 3))
+    const minutes = Number(offset.slice(-2))
+    if (hours > 14 || minutes > 59 || (hours === 14 && minutes !== 0)) return null
+  }
+  const at = wallTime + (offset ?? '+05:00')
+  return Number.isFinite(Date.parse(at)) ? { at, receiptTime: !offset } : null
 }
 
 export async function legacyShiftUuid(legacyId: string): Promise<string> {
@@ -122,15 +133,17 @@ export async function parseLegacy(
   if (current && typeof current === 'object' && current.id && !shiftList.some((s) => s?.id === current.id)) shiftList.push(current)
   const shiftById = new Map<string, LegacyShiftPayload>()
   for (const s of shiftList) {
-    if (!s || typeof s !== 'object' || !str(s.id) || !str(s.openedAt)) continue
+    if (!s || typeof s !== 'object' || !str(s.id)) continue
+    const opened = legacyTimestamp(s.openedAt)
+    if (!opened) continue
     const legacyId = String(s.id)
     shiftById.set(legacyId, {
       id: await legacyShiftUuid(legacyId),
       legacyId,
       number: num(s.shiftNumber) ?? undefined,
       cashierName: str(s.cashierName) ?? 'неизвестен',
-      openedAt: s.openedAt,
-      closedAt: str(s.closedAt),
+      openedAt: opened.at,
+      closedAt: legacyTimestamp(s.closedAt)?.at ?? null,
       initialCash: roundUZS(num(s.initialCash) ?? 0),
       countedCash: int(s.finalCash),
       status: s.status === 'open' && !s.closedAt ? 'open' : 'closed',
@@ -164,8 +177,10 @@ export async function parseLegacy(
   for (const [legacyId, { o, fromOutbox }] of byLegacyId) {
     const dq: string[] = []
     if (fromOutbox) { flag(dq, 'outbox_snapshot'); ordersOnlyInOutbox++ }
-    const createdAt = str(o.createdAt) ?? now.toISOString()
-    if (!str(o.createdAt)) flag(dq, 'created_at_unknown')
+    const sourceCreated = legacyTimestamp(o.createdAt)
+    const paymentDate = legacyTimestamp(o.paidAt) ?? legacyTimestamp(o.completedAt)
+    const createdAt = sourceCreated?.at ?? paymentDate?.at ?? now.toISOString()
+    if (!sourceCreated) flag(dq, 'created_at_unknown')
     const items = normalizeItems(o.items)
     const linesSum = items.reduce((s, i) => s + roundUZS(i.price * i.qty), 0)
     const total = roundUZS(num(o.total) ?? linesSum)
@@ -185,8 +200,10 @@ export async function parseLegacy(
     else if (o.isPaid === false) paymentStatus = 'unpaid'
     else if (legacyStatus === 'cancelled') paymentStatus = 'unpaid'
     else { paymentStatus = 'paid'; flag(dq, 'payment_inferred') }
-    const paymentDate = legacyPaymentDate(o.paidAt) ?? legacyPaymentDate(o.completedAt)
-    if (paymentStatus === 'paid' && !paymentDate) flag(dq, 'payment_date_inferred')
+    const paidAt = paymentStatus === 'paid' ? (paymentDate?.at ?? sourceCreated?.at ?? null) : null
+    if (paymentStatus === 'paid' && !paymentDate) {
+      flag(dq, paidAt ? 'payment_date_inferred' : 'payment_date_unknown')
+    }
     if (paymentStatus === 'paid' && paymentDate?.receiptTime) flag(dq, 'payment_timezone_inferred')
     // неоплаченный старый заказ (>12ч) — висящий стол из старой версии
     if (paymentStatus === 'unpaid' && status !== 'cancelled' && ageH > 12) flag(dq, 'unpaid_stale')
@@ -213,7 +230,7 @@ export async function parseLegacy(
       status,
       paymentStatus,
       paymentMethod: o.paymentMethod === 'cash' || o.paymentMethod === 'click_payme' ? o.paymentMethod : paymentStatus === 'paid' ? 'cash' : null,
-      paidAt: paymentStatus === 'paid' ? (paymentDate?.at ?? createdAt) : null,
+      paidAt,
       cashReceived: int(o.cashReceived),
       changeAmount: int(o.changeAmount),
       shiftId: shift?.id ?? null,
@@ -227,7 +244,7 @@ export async function parseLegacy(
 
     const day = shift ? businessDate(shift.openedAt) : businessDate(createdAt)
     byDay[day] = { count: (byDay[day]?.count ?? 0) + 1, total: (byDay[day]?.total ?? 0) + total }
-    if (paymentStatus === 'paid' && status !== 'cancelled') revenueByDay[day] = (revenueByDay[day] ?? 0) + total
+    if (paidAt && status !== 'cancelled') revenueByDay[day] = (revenueByDay[day] ?? 0) + total
   }
   orders.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 

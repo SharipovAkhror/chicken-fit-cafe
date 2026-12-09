@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, 'ux/**', 'feat/**', 'fix/**', 'erp/**']
+    branches: [main, 'product/**', 'brand/**', 'ux/**', 'feat/**', 'fix/**', 'erp/**']
   pull_request:
 concurrency:
   group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
@@ -17,6 +17,7 @@ jobs:
         with: { node-version: 24, cache: npm }
       - run: npm ci
       - run: npm run check:handoff
+      - run: npm run verify:work
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test

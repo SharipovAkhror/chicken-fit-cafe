@@ -10,9 +10,10 @@ import { uuidv5 } from '@/domain/ids'
 import type { Api } from '@/data/api'
 import type { LocalDb, RescueRow } from '@/data/local-db'
 import { enqueue } from '@/data/outbox'
-import type { Order } from '@/domain/order'
+import { businessDate, type Order } from '@/domain/order'
 import { captureSnapshot, type ReadonlyStorage } from './snapshot'
 import { parseLegacy, type ParseReport } from './parse'
+import { LEGACY_KEYS } from './legacy-keys'
 
 type BaseMenu = Parameters<typeof parseLegacy>[1] extends infer O ? (O extends { baseMenu?: infer M } ? M : never) : never
 
@@ -98,7 +99,7 @@ export async function enqueueImport(
 
 export type VerifyDiff = Array<{ day: string; local: { count: number; total: number }; server: { count: number; total: number } | null }>
 
-/** Сверка: каждый день из снимка должен быть на сервере минимум с теми же количеством и суммой. */
+/** Сводка дня и проверка идентичности чеков дают разные доказательства. */
 export async function verifyImport(db: LocalDb, api: Api, token: string, sha256: string) {
   const row = await db.rescue.get(sha256)
   const report = row?.report as ParseReport | undefined
@@ -110,8 +111,30 @@ export async function verifyImport(db: LocalDb, api: Api, token: string, sha256:
     const s = server.orders_by_day[day] ?? null
     if (!s || s.count < local.count || s.total < local.total) diff.push({ day, local, server: s })
   }
-  const ok = pendingLegacy === 0 && diff.length === 0
-  const verify = { ok, pendingLegacy, diff, serverOrders: server.orders, serverShifts: server.shifts, at: new Date().toISOString() }
+  let receipts: Awaited<ReturnType<Api['rescueVerifyReceipts']>> | undefined
+  if (pendingLegacy === 0) {
+    const { orders } = await parseLegacy(row.snapshot.keys, { now: new Date(row.enqueuedAt ?? row.capturedAt) })
+    const expected = orders.map((o) => ({
+      id: o.id, legacy_id: o.legacyId, total: o.total, payment_status: o.paymentStatus,
+      paid_day: o.paidAt && !o.dataQuality.includes('payment_date_inferred') ? businessDate(o.paidAt) : null,
+    }))
+    receipts = { checked: 0, missing: 0, conflicting: 0 }
+    for (let start = 0; start < expected.length; start += 200) {
+      const batch = expected.slice(start, start + 200)
+      const saved = await api.rescueVerifyReceipts(token, batch)
+      if (saved.checked !== batch.length || !Number.isInteger(saved.missing) || !Number.isInteger(saved.conflicting)
+        || saved.missing < 0 || saved.conflicting < 0 || saved.missing + saved.conflicting > saved.checked) {
+        throw new Error('Неполный результат проверки чеков')
+      }
+      receipts.checked += saved.checked
+      receipts.missing += saved.missing
+      receipts.conflicting += saved.conflicting
+    }
+  }
+  const receiptKeys = [LEGACY_KEYS.orders, LEGACY_KEYS.outboxOrders, LEGACY_KEYS.tableDrafts]
+  const brokenReceiptSource = report.errors.some((error) => receiptKeys.some((key) => error.startsWith(key + ':')))
+  const ok = !!receipts && receipts.missing === 0 && receipts.conflicting === 0 && diff.length === 0 && !brokenReceiptSource
+  const verify = { ok, receipts, pendingLegacy, diff, serverOrders: server.orders, serverShifts: server.shifts, at: new Date().toISOString() }
   await db.rescue.update(sha256, { verify, verifiedAt: ok ? verify.at : null })
   if (ok) {
     try {

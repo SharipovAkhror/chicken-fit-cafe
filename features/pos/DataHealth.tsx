@@ -2,10 +2,12 @@
 
 import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { Cloud, RefreshCw } from 'lucide-react'
+import { Cloud, Download, RefreshCw } from 'lucide-react'
 import type { MutationKind } from '@/data/local-db'
+import { connectionState, operatorDiagnostics } from '@/data/operator-reliability'
 import { mutationEntityIds, retryBlocked } from '@/data/outbox'
 import { getEngine, useRuntime, useSyncState } from '@/features/app/runtime'
+import { downloadJson } from '@/features/rescue/backup'
 import styles from './DataHealth.module.css'
 
 type Area = 'Заказы и кухня' | 'Каталог' | 'Смены' | 'Столы'
@@ -23,6 +25,7 @@ export function DataHealth() {
   const sync = useSyncState()
   const [checking, setChecking] = useState(false)
   const [checked, setChecked] = useState('')
+  const connection = connectionState(sync)
   const summary = useLiveQuery(() => db.transaction('r', [db.orders, db.outbox], async () => {
     const queue = await db.outbox.toArray()
     const related = new Set(queue.flatMap(mutationEntityIds))
@@ -55,6 +58,15 @@ export function DataHealth() {
     } finally { setChecking(false) }
   }
 
+  async function exportDiagnostics() {
+    try {
+      const diagnostics = await operatorDiagnostics(db, getEngine().getState())
+      downloadJson(diagnostics, `chickenfit-sync-${diagnostics.exportedAt.slice(0, 10)}.json`)
+    } catch {
+      setChecked('Журнал обмена пока недоступен. Попробуйте выгрузить его снова.')
+    }
+  }
+
   return (
     <section className="panel grid gap-4 p-4" aria-labelledby="s-sync">
       <div className={styles.head}>
@@ -63,7 +75,14 @@ export function DataHealth() {
           <RefreshCw size={18} aria-hidden />{checking ? 'Проверяем…' : 'Проверить связь'}
         </button>
       </div>
-      <p>{!sync.configured ? 'Сервер не настроен.' : !sync.online || sync.lastError ? 'Связь с сервером не подтверждена.' : sync.lastSyncAt ? 'Сервер доступен.' : 'Ожидаем связь с сервером.'}</p>
+      <p>{{
+        local: 'Сервер не настроен.',
+        offline: 'На устройстве нет интернета.',
+        server: 'Обмен с сервером не завершился.',
+        auth: 'Для отправки операций войдите по PIN.',
+        checking: 'Ожидаем ответ сервера.',
+        available: 'Сервер доступен.',
+      }[connection]}</p>
       <p className="muted">{sync.lastSyncAt ? `Последний ответ сервера по Самарканду · ${time.format(new Date(sync.lastSyncAt))}` : 'Ответ сервера в этом сеансе пока не получен.'}</p>
       {process.env.NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION && <small className="muted">Тестовая сборка {process.env.NEXT_PUBLIC_CHICKENFIT_PREVIEW_REVISION}</small>}
       {checked && <p role="status" className="muted">{checked}</p>}
@@ -73,6 +92,9 @@ export function DataHealth() {
           <div><dt>Требуют проверки</dt><dd>{summary.blocked}</dd></div>
           <div><dt>Черновики на устройстве</dt><dd>{summary.drafts}</dd></div>
         </dl>
+        {((sync.pendingPayments ?? 0) > 0 || (sync.blockedPayments ?? 0) > 0) && (
+          <p>Оплат ждут отправки · {sync.pendingPayments ?? 0}. Требуют проверки · {sync.blockedPayments ?? 0}.</p>
+        )}
         {summary.areas.size > 0 && <table className="data">
           <thead><tr><th>Раздел</th><th className="num">Ждут</th><th className="num">Проверить</th></tr></thead>
           <tbody>{[...summary.areas].map(([area, counts]) => (
@@ -80,10 +102,15 @@ export function DataHealth() {
           ))}</tbody>
         </table>}
         {summary.blocked > 0 && <div className="banner banner-warn flex flex-wrap items-center gap-2">
-          <p className="flex-1">Скачайте резервную копию перед исправлением записей. После исправления повторите отправку.</p>
+          <p className="flex-1">{sync.blockedPayments
+            ? 'Сверьте оплаты с чеками и терминалом. При необходимости повторите отправку сохранённой операции.'
+            : 'Скачайте резервную копию перед исправлением записей. После исправления повторите отправку.'}</p>
           <button type="button" className="btn" disabled={!sync.configured || sync.syncing || checking} onClick={() => void checkConnection(true)}>Повторить отправку</button>
         </div>}
       </>}
+      <button type="button" className="btn justify-self-start" onClick={() => void exportDiagnostics()}>
+        <Download size={18} aria-hidden />Скачать журнал обмена
+      </button>
     </section>
   )
 }

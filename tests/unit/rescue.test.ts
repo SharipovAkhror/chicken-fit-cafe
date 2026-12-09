@@ -57,6 +57,16 @@ function fakeApi() {
       }
       return { orders_by_day: byDay, orders: orders.size, shifts: shifts.size }
     },
+    async rescueVerifyReceipts(_token, refs) {
+      const matches = refs.map((ref) => ({
+        ref, row: orders.get(ref.id),
+      }))
+      return {
+        checked: refs.length,
+        missing: matches.filter(({ row }) => !row).length,
+        conflicting: matches.filter(({ ref, row }) => row && (row.total !== ref.total || row.paymentStatus !== ref.payment_status)).length,
+      }
+    },
     reportShift: async () => ({}),
     reportSales: async () => ({}),
     subscribe: () => () => {},
@@ -151,6 +161,23 @@ describe('parseLegacy', () => {
     expect(invalid?.paidAt).toBe(order.createdAt)
     expect(invalid?.dataQuality).toContain('payment_date_inferred')
   })
+
+  it('сохраняет оплату без исходной даты отдельно от дня импорта', async () => {
+    const keys = { chickenfit_pos_orders_v1: JSON.stringify([
+      { id: 'undated', isPaid: true, createdAt: 'invalid', paidAt: '2026-02-30T10:00:00Z', total: 35000, items: [] },
+      { id: 'paid-date-only', isPaid: true, paidAt: '21.09.2026 00:01:02', total: 120000, items: [] },
+      { id: 'offsetless', isPaid: true, paidAt: '2026-09-20T21:00:00', total: 90000, items: [] },
+    ]) }
+    const { orders, report } = await parseLegacy(keys, { now: NOW })
+    const undated = orders.find((entry) => entry.legacyId === 'undated')
+    expect(undated).toMatchObject({ paymentStatus: 'paid', paidAt: null, total: 35000 })
+    expect(undated?.dataQuality).toContain('payment_date_unknown')
+    expect(orders.find((entry) => entry.legacyId === 'paid-date-only')).toMatchObject({
+      createdAt: '2026-09-21T00:01:02+05:00', paidAt: '2026-09-21T00:01:02+05:00',
+    })
+    expect(orders.find((entry) => entry.legacyId === 'offsetless')?.paidAt).toBe('2026-09-20T21:00:00+05:00')
+    expect(report.revenueByDay).toEqual({ '2026-09-20': 90000, '2026-09-21': 120000 })
+  })
 })
 
 describe('rescue flow (IndexedDB + outbox)', () => {
@@ -210,6 +237,23 @@ describe('rescue flow (IndexedDB + outbox)', () => {
     const v = await verifyImport(db, api, 'tok', r!.sha256)
     expect(v.ok).toBe(false)
     expect(v.diff).toHaveLength(1)
+  })
+
+  it('одинаковый итог дня не скрывает отсутствующий чек', async () => {
+    const st = new RecordingStorage({ chickenfit_pos_orders_v1: JSON.stringify([
+      { id: 'original', createdAt: '2026-09-20T10:00:00Z', total: 35000, status: 'completed', isPaid: true },
+    ]) })
+    const { api, orders } = fakeApi()
+    const snapshot = await captureAndStore(db, st, 'dev1')
+    await enqueueImport(db, snapshot!.sha256, { deviceId: 'dev1', now: NOW })
+    await flushOutbox(db, api, 'tok')
+    const [[id, order]] = [...orders]
+    orders.delete(id)
+    orders.set('different-id', { ...order, id: 'different-id', legacyId: 'different-receipt' })
+    const verified = await verifyImport(db, api, 'tok', snapshot!.sha256)
+    expect(verified.diff).toEqual([])
+    expect(verified.receipts).toEqual({ checked: 1, missing: 1, conflicting: 0 })
+    expect(verified.ok).toBe(false)
   })
 
   it('сетевая ошибка: очередь сохраняется целиком, порядок не нарушается', async () => {

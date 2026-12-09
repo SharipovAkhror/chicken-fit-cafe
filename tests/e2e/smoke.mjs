@@ -92,7 +92,7 @@ function fakeServer() {
         }
         if (kind === 'legacy.order') st.legacyOrders++
         if (kind === 'menu.upsert' || (kind === 'legacy.menu' && !menu.has(payload.id))) updateCatalog(menu, payload)
-        return { duplicate: false, result: {} }
+        return { duplicate: false, result: kind === 'menu.upsert' ? { id: payload.id } : {} }
       }
       case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [stuckPaidOrder(), ...(st.extraOrders ?? []), ...(st.history ||= historyOrders())], shifts: [], menu: [...menu.values()], categories, tables }
       case 'rescue_store_snapshot': {
@@ -102,6 +102,7 @@ function fakeServer() {
         return { id: sha, duplicate }
       }
       case 'rescue_verify': return { orders_by_day: {}, orders: st.legacyOrders, shifts: 0 }
+      case 'rescue_verify_receipts': return { checked: a.p_receipts.length, missing: 0, conflicting: 0 }
       case 'rescue_save_report': case 'pos_logout': return null
       case 'report_shift': return { number: 1, cashier_name: 'Кассир 1', opened_at: new Date().toISOString(), initial_cash: 100000, orders_count: 1, total_revenue: 61000, cash_revenue: 61000, click_revenue: 0, discount_total: 0, expected_cash: 161000, dine_in: 1, takeaway: 0, delivery: 0, cancelled_count: 0, unpaid_open_count: 0, top_items: [{ name: 'Супер Комбо Chicken', qty: 1, revenue: 45000 }] }
       case 'report_sales': return { totals: { orders: 42, revenue: 2350000, cash: 1800000, click: 550000, discounts: 45000, cancelled: 1, unpaid_open: 0 },
@@ -155,7 +156,7 @@ async function run() {
   const results = []
   const check = (name, ok) => { results.push([name, ok]); console.log(ok ? 'PASS' : 'FAIL', name) }
   for (const vp of [{ w: 1366, h: 768, tag: 'pos-1366' }, { w: 390, h: 844, tag: 'phone-390' }, { w: 1920, h: 1080, tag: 'pos-1920' }]) {
-    const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1 })
+    const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1, serviceWorkers: 'block' })
     const { st } = await mockSupabase(ctx)
     // legacy-данные v1 кладём ДО загрузки приложения (как на реальной кассе)
     await ctx.addInitScript((fx) => { if (!sessionStorage.getItem('seeded')) { for (const [k, v] of Object.entries(fx)) localStorage.setItem(k, v); sessionStorage.setItem('seeded', '1') } }, legacyFixture)
@@ -577,7 +578,7 @@ async function run() {
   }
   // Чек создан раньше горизонта истории, но оплаченный сегодня заказ нужен на кухне той же кассы.
   {
-    const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 } })
+    const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 }, serviceWorkers: 'block' })
     const { st } = await mockSupabase(ctx)
     const original = stuckPaidOrder()
     const tender = new Date().toISOString()
@@ -598,7 +599,7 @@ async function run() {
   }
   // тёмная тема
   {
-    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, serviceWorkers: 'block' })
     await mockSupabase(ctx)
     const page = await ctx.newPage()
     page.nav = (name) => page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name, exact: true }).click()
@@ -641,7 +642,7 @@ async function run() {
   }
   // кассир на планшете 1180×820: отмена отправленного на кухню заказа — без PIN (решение владельца 06.10), одно подтверждение
   {
-    const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 } })
+    const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, serviceWorkers: 'block' })
     const { st } = await mockSupabase(ctx)
     await ctx.addInitScript((fx) => { if (!sessionStorage.getItem('seeded')) { for (const [k, v] of Object.entries(fx)) localStorage.setItem(k, v); sessionStorage.setItem('seeded', '1') } }, legacyFixture)
     const page = await ctx.newPage()

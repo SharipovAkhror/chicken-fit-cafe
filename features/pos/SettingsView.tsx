@@ -23,6 +23,17 @@ export function SettingsView({ paper, setPaper, rescue }: { paper: Paper; setPap
   return (
     <div className="page grid gap-5" style={{ maxWidth: 820 }}>
       {session?.staff.role !== 'kitchen' && <DataHealth />}
+      {session?.staff.role !== 'kitchen' && (
+        <details className="panel p-4">
+          <summary className="section-title cursor-pointer">Первый запуск кассы и телефона</summary>
+          <ol className="list-decimal pl-5 pt-3 space-y-2 text-sm">
+            <li>На компьютере кафе откройте эту страницу и добавьте её в закладки браузера. Первый вход требует интернета.</li>
+            <li>Администратор назначает личные коды в разделе «PIN сотрудников». На кассе и на телефоне каждый входит под своим PIN.</li>
+            <li>В разделе «Это устройство» сохраните «Касса Windows» или «Телефон». Название будет видно в истории заказов.</li>
+            <li>После отправки всех заказов скачайте копию через «Данные и бэкап» на Windows и сохраните её в закрытой папке.</li>
+          </ol>
+        </details>
+      )}
       <section className="panel p-4 grid gap-3" aria-labelledby="s-print">
         <h2 id="s-print" className="section-title"><Printer size={20} aria-hidden />Печать</h2>
         <div className="setting-row">

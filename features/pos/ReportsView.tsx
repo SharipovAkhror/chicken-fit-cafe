@@ -15,7 +15,7 @@ type Sales = {
   by_item: Array<{ id?: string; name: string; qty: number; portion_qty?: number; weight_kg?: number; net: number }>
   by_cashier: Array<{ cashier: string; orders: number; revenue: number }>
   by_channel?: Array<{ order_type: OrderType; orders: number; revenue: number }>
-  quality: { flagged_orders: number; earliest_any_day: string | null; paid_date_inferred?: number; unallocated_orders?: number; mixed_tender_reopens?: number; inconsistent_item_orders?: number; reopened_orders?: number }
+  quality: { flagged_orders: number; earliest_any_day: string | null; paid_date_inferred?: number; undated_legacy_orders?: number; undated_legacy_amount?: number; unallocated_orders?: number; mixed_tender_reopens?: number; inconsistent_item_orders?: number; reopened_orders?: number }
 }
 type Operations = {
   recorded_lines: number
@@ -216,6 +216,7 @@ function ReportQuality({ data, from }: { data: Sales; from: string }) {
     q.earliest_any_day && from < q.earliest_any_day && `Серверная история начинается ${q.earliest_any_day}.`,
     q.flagged_orders > 0 && `У восстановленных чеков есть замечания · ${q.flagged_orders}.`,
     !!q.paid_date_inferred && `Дата оплаты восстановлена по дате заказа · ${q.paid_date_inferred}.`,
+    !!q.undated_legacy_orders && `За всю историю · ${q.undated_legacy_orders} оплаченных чеков без даты на ${formatUZS(q.undated_legacy_amount ?? 0)} сум. Сверьте их по исходным чекам.`,
     !!q.mixed_tender_reopens && `Суммы наличных и Click / Payme требуют сверки с чеками · у ${q.mixed_tender_reopens} старых заказов менялся способ оплаты.`,
     !!q.reopened_orders && `Возобновляли ${q.reopened_orders} оплаченных заказов. Дата и сумма в прошлых отчётах могли измениться.`,
     !!q.unallocated_orders && `${formatUZS(data.totals.unallocated ?? 0)} сум включены в выручку без распределения по блюдам · ${q.unallocated_orders} заказов.`,

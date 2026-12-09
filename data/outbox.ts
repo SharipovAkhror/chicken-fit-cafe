@@ -8,6 +8,7 @@ import type { Api } from './api'
 import { ServerError } from './api'
 import type { LocalDb, MutationKind, OutboxRow } from './local-db'
 import { acknowledgeShiftAlias, resolveShiftId } from './shift-aliases'
+import { flagPaymentReview, isQueuedPayment } from './operator-reliability'
 
 export async function enqueue(
   db: LocalDb,
@@ -17,20 +18,48 @@ export async function enqueue(
   mutationId: string = uuidv4(),
   createdAt: string = new Date().toISOString(),
   paymentShiftId?: string,
+  catalogDraft?: OutboxRow['catalogDraft'],
 ): Promise<boolean> {
   const exists = await db.outbox.where('mutationId').equals(mutationId).count()
   if (exists) return false
   await db.outbox.add({ mutationId, kind, entityId, payload, createdAt, attempts: 0, nextAttemptAt: 0,
-    ...(paymentShiftId ? { paymentShiftId } : {}) })
+    ...(paymentShiftId ? { paymentShiftId } : {}), ...(catalogDraft ? { catalogDraft } : {}) })
   return true
 }
 
 export const backoffMs = (attempts: number): number => Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6))
+export const catalogAckKey = (id: string): string => `catalogAck:${id}`
+export const catalogDraftExpired = (createdAt: string, now = Date.now()): boolean =>
+  now - Date.parse(createdAt) >= 59 * 86_400_000
 
 export function mutationEntityIds(row: Pick<OutboxRow, 'kind' | 'entityId' | 'payload'>): string[] {
   return row.kind === 'order.merge' && typeof row.payload.sourceId === 'string'
     ? [row.entityId, row.payload.sourceId]
     : [row.entityId]
+}
+
+/** Count payments waiting for a retry or for a blocked earlier mutation. */
+export function paymentQueueCounts(rows: OutboxRow[]): { pendingPayments: number; blockedPayments: number } {
+  const heldEntities = new Set<string>()
+  const heldOpenings = new Set<string>()
+  let pendingPayments = 0
+  let blockedPayments = 0
+  for (const row of rows) {
+    const entities = mutationEntityIds(row)
+    const originShift = row.payload.shiftId
+    const heldByOpening = (typeof originShift === 'string' && heldOpenings.has(originShift))
+      || (!!row.paymentShiftId && heldOpenings.has(row.paymentShiftId))
+    const held = !!row.blocked || entities.some((entity) => heldEntities.has(entity)) || heldByOpening
+    if (isQueuedPayment(row)) {
+      if (held) blockedPayments++
+      else pendingPayments++
+    }
+    if (held) {
+      for (const entity of entities) heldEntities.add(entity)
+      if (row.kind === 'shift.upsert' && row.payload.status === 'open') heldOpenings.add(row.entityId)
+    }
+  }
+  return { pendingPayments, blockedPayments }
 }
 
 export async function hasPendingMerge(db: LocalDb, id: string): Promise<boolean> {
@@ -65,6 +94,13 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
       res.needsFullPull = true
       continue
     }
+    if (row.catalogDraft && catalogDraftExpired(row.createdAt, now())) {
+      await db.outbox.update(row.seq!, { blocked: true, catalogRejected: false,
+        lastError: 'Срок безопасного повтора истёк. Сверьте блюдо с рабочим меню.' })
+      blockedEntities.add(row.entityId)
+      res.blocked++
+      continue
+    }
     // FIFO в пределах сущности: если ранняя мутация заблокирована/ждёт — поздние по той же сущности ждут тоже
     const shiftId = row.payload.shiftId
     let paymentShiftId = row.paymentShiftId
@@ -84,7 +120,23 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
     try {
       const { duplicate, result } = await api.applyMutation(token, row.mutationId, row.kind, row.payload)
       const rejection = result && typeof result === 'object' && 'ignored' in result ? result : undefined
-      if (row.kind === 'shift.upsert' && (rejection?.ignored === 'shift_open_conflict' || rejection?.ignored === 'shift_alias_close')) {
+      const ignored = rejection?.ignored
+      const paymentNeedsReview = isQueuedPayment(row) && (
+        ignored === 'payment_shift_closed' || ignored === 'reopen_shift_closed'
+        || ignored === 'already_paid' || ignored === 'cancelled' || ignored === 'stale_payment'
+      )
+      if (row.kind === 'menu.upsert' && row.catalogDraft) {
+        if (!result || typeof result !== 'object' || !('id' in result) || result.id !== row.entityId
+            || 'ignored' in result || 'skipped' in result) {
+          throw new ServerError('Сервер не подтвердил сохранение блюда', false)
+        }
+        await db.transaction('rw', db.outbox, db.kv, async () => {
+          if ((await db.outbox.get(row.seq!))?.mutationId !== row.mutationId) return
+          await db.kv.put({ key: catalogAckKey(row.entityId), value: row.mutationId })
+          await db.outbox.delete(row.seq!)
+        })
+        res.needsFullPull = true
+      } else if (row.kind === 'shift.upsert' && (rejection?.ignored === 'shift_open_conflict' || rejection?.ignored === 'shift_alias_close')) {
         const phase = rejection.ignored === 'shift_open_conflict' ? 'opening' : 'closing'
         const id = 'id' in rejection ? rejection.id : undefined
         const canonical = 'canonical_shift_id' in rejection ? rejection.canonical_shift_id : undefined
@@ -99,6 +151,8 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
           'status' in rejection && rejection.status === null) {
         // The server has no order to return in the next pull. Keep the cart as a recoverable draft.
         await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
+          if ((await db.outbox.get(row.seq!))?.mutationId !== row.mutationId) return
+          if (paymentNeedsReview) await flagPaymentReview(db, row.mutationId)
           const local = await db.orders.get(row.entityId)
           if (local?.paymentStatus === 'paid' && local.paidAt === row.payload.paidAt) {
             await db.orders.update(row.entityId, {
@@ -107,6 +161,12 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
               shiftId: typeof shiftId === 'string' ? await resolveShiftId(db, shiftId) : null,
             })
           }
+          await db.outbox.delete(row.seq!)
+        })
+      } else if (paymentNeedsReview) {
+        await db.transaction('rw', db.outbox, db.kv, async () => {
+          if ((await db.outbox.get(row.seq!))?.mutationId !== row.mutationId) return
+          await flagPaymentReview(db, row.mutationId)
           await db.outbox.delete(row.seq!)
         })
       } else {
@@ -147,12 +207,14 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
         break
       }
       const attempts = row.attempts + 1
-      const permanent = err.permanent && attempts >= 3 // даём шанс: вдруг это гонка (например, смена ещё не создана)
+      const editRejected = row.catalogDraft && err.permanent && /^(22|23)\d{3}$/.test(err.code ?? '')
+      const permanent = !!editRejected || (err.permanent && attempts >= 3)
       await db.outbox.update(row.seq!, {
         attempts,
         lastError: err.message,
         nextAttemptAt: now() + backoffMs(attempts),
         blocked: permanent,
+        ...(row.catalogDraft ? { catalogRejected: !!editRejected } : {}),
       } satisfies Partial<OutboxRow>)
       for (const entity of entities) blockedEntities.add(entity)
       if (opening) blockedOpenings.add(row.entityId)
@@ -169,7 +231,7 @@ export async function flushOutbox(db: LocalDb, api: Api, token: string, now = ()
 
 /** Вернуть заблокированные записи в очередь (кнопка «Повторить»). */
 export async function retryBlocked(db: LocalDb): Promise<void> {
-  await db.outbox.filter((r) => !!r.blocked).modify({ blocked: false, nextAttemptAt: 0, attempts: 0 })
+  await db.outbox.filter((r) => !!r.blocked && !r.catalogDraft).modify({ blocked: false, nextAttemptAt: 0, attempts: 0 })
 }
 
 export async function pendingEntityIds(db: LocalDb): Promise<Set<string>> {

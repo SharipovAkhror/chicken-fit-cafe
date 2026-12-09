@@ -14,11 +14,21 @@ export const adminLogoutEverywhere = (token: string, staffId: string) =>
   rpc<{ ok: true; sessions_revoked: number } | Err>('pos_admin_logout_everywhere', { p_token: token, p_staff_id: staffId })
 
 const KEY = 'pos:deviceLabel'
+const PENDING_KEY = 'pos:pendingDeviceLabel'
 export function storedDeviceLabel(): string | null {
   try { return localStorage.getItem(KEY) } catch { return null }
 }
 export function storeDeviceLabel(v: string) {
   try { localStorage.setItem(KEY, v) } catch { /* приватный режим */ }
+}
+export function pendingDeviceLabel(): string | null {
+  try { return localStorage.getItem(PENDING_KEY) } catch { return null }
+}
+export function storePendingDeviceLabel(label: string | null) {
+  try {
+    if (label === null) localStorage.removeItem(PENDING_KEY)
+    else localStorage.setItem(PENDING_KEY, label)
+  } catch { /* приватный режим */ }
 }
 /** «iPhone Кассир 1» — понятное имя по умолчанию. */
 export function defaultDeviceLabel(staffName: string): string {

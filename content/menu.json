@@ -1,6 +1,6 @@
 {
   "$schema": "./menu.schema.json",
-  "updated": "2026-09-14",
+  "updated": "2026-12-07",
   "currency": "UZS",
   "cafe": {
     "name": "Cafe ChickenFit",
@@ -1086,6 +1086,108 @@
           "weight": 1000,
           "kcal": 240,
           "available": true
+        }
+      ]
+    },
+    {
+      "id": "coffee",
+      "title": { "ru": "Кофе", "uz": "Qahva", "en": "Coffee" },
+      "items": [
+        {
+          "id": "coffee-americano",
+          "name": {"ru":"Американо","uz":"Amerikano","en":"Americano"},
+          "price": 15000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
+        },
+        {
+          "id": "coffee-espresso",
+          "name": {"ru":"Эспрессо","uz":"Espresso","en":"Espresso"},
+          "price": 15000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
+        },
+        {
+          "id": "coffee-double-espresso",
+          "name": {"ru":"Двойной эспрессо","uz":"Ikki porsiya espresso","en":"Double Espresso"},
+          "price": 19000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
+        },
+        {
+          "id": "coffee-cappuccino",
+          "name": {"ru":"Капучино","uz":"Kapuchino","en":"Cappuccino"},
+          "price": 19000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
+        },
+        {
+          "id": "coffee-latte",
+          "name": {"ru":"Латте","uz":"Latte","en":"Latte"},
+          "price": 19000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
+        },
+        {
+          "id": "coffee-flat-white",
+          "name": {"ru":"Флэт уайт","uz":"Flet uayt","en":"Flat White"},
+          "price": 19000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
+        },
+        {
+          "id": "coffee-macchiato",
+          "name": {"ru":"Макиато","uz":"Makiato","en":"Macchiato"},
+          "price": 19000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
+        },
+        {
+          "id": "coffee-iced",
+          "name": {"ru":"Айс-кофе","uz":"Muzli qahva","en":"Iced Coffee"},
+          "price": 19000,
+          "options": {
+            "pricedVariants": [
+              { "id": "m", "label": "M", "surcharge": 0 },
+              { "id": "l", "label": "L", "surcharge": 2000 },
+              { "id": "xl", "label": "XL", "surcharge": 5000 }
+            ]
+          }
         }
       ]
     }
