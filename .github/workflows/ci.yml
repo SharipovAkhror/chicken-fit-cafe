@@ -62,9 +62,9 @@ jobs:
           (npx next start -p 3100 > /tmp/next.log 2>&1 &)
           for i in $(seq 1 30); do curl -sf http://localhost:3100/pos > /dev/null && break; sleep 1; done
           npm run test:e2e
-      - if: failure()
+      - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: e2e-shots, path: /tmp/shots, retention-days: 7 }
+        with: { name: test-cashier-screenshots, path: /tmp/shots, retention-days: 30 }
   e2e-postgres:
     name: e2e delivery and till (Postgres 17)
     runs-on: ubuntu-latest

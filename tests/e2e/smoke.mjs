@@ -70,6 +70,9 @@ function historyOrders() {
 }
 function fakeServer() {
   const st = { applied: [], snapshots: new Set(), orders: new Map(), shifts: new Map(), legacyOrders: 0 }
+  st.pastReceipt = { ...stuckPaidOrder(), shift_id: '00000000-0000-4000-8000-000000000077' }
+  const pastShift = { id: st.pastReceipt.shift_id, number: 77, cashier_name: 'Кассир 1', status: 'closed',
+    opened_at: new Date(Date.now() - 7200_000).toISOString(), closed_at: new Date(Date.now() - 3500_000).toISOString(), initial_cash: 0, source: 'pos' }
   const { categories, menu } = seedCatalog()
   const tables = Array.from({ length: 8 }, (_, i) => ({ id: String(i + 1), name: `Стол ${i + 1}`, zone: i < 6 ? '1 этаж' : 'Антресоль', capacity: 4, sort_order: i + 1 }))
   const handle = (fn, a) => {
@@ -94,7 +97,7 @@ function fakeServer() {
         if (kind === 'menu.upsert' || (kind === 'legacy.menu' && !menu.has(payload.id))) updateCatalog(menu, payload)
         return { duplicate: false, result: kind === 'menu.upsert' ? { id: payload.id } : {} }
       }
-      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [stuckPaidOrder(), ...(st.extraOrders ?? []), ...(st.history ||= historyOrders())], shifts: [], menu: [...menu.values()], categories, tables }
+      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [st.pastReceipt, ...(st.extraOrders ?? []), ...(st.history ||= historyOrders())], shifts: [pastShift], menu: [...menu.values()], categories, tables }
       case 'rescue_store_snapshot': {
         const sha = a.p_snapshot.sha256
         const duplicate = st.snapshots.has(sha)
@@ -331,7 +334,7 @@ async function run() {
     if (vp.tag === 'pos-1366') {
       const prints = await page.evaluate(() => window.__prints)
       const payPrints = prints.slice(printsBeforePay)
-      check('при оплате по умолчанию печатается только чек гостю (без бегунка)', payPrints.length === 1 && payPrints[0].includes('data-kind="receipt"') && payPrints[0].includes('КАССОВЫЙ ЧЕК ПРОДАЖИ'))
+      check('при оплате по умолчанию печатается только чек гостю (без бегунка)', payPrints.length === 1 && payPrints[0].includes('data-kind="receipt"') && payPrints[0].includes('ЧЕК CHICKENFIT (НЕФИСКАЛЬНЫЙ)'))
       check('бегунок печатается только по кнопке «Кухня»', prints.length === 2 && prints[0].includes('data-kind="kitchen"') && prints[0].includes('ЗАКАЗ НА КУХНЮ'))
       check('чек в разметке v1: лента 80 мм (paper-80mm), без QR', prints[1].includes('paper-80mm') && !prints[1].includes('<svg'))
       const css = await page.evaluate(() => [...document.styleSheets].map((ss) => { try { return [...ss.cssRules].map((r) => r.cssText).join('\n') } catch { return '' } }).join('\n'))
@@ -478,7 +481,18 @@ async function run() {
     await page.nav('Заказы')
     await page.waitForTimeout(400)
     await page.screenshot({ path: `${OUT}/${vp.tag}-10-history.png` })
-    if (vp.tag === 'pos-1366') check('оплаченные заказы в истории со статусом «Закрыт»', await page.getByRole('button', { name: /Печать чека/ }).count() >= 2 && await page.getByRole('cell', { name: 'Закрыт' }).count() >= 2)
+    if (vp.tag === 'pos-1366') {
+      check('оплаченные заказы в истории со статусом «Закрыт»', await page.getByRole('button', { name: /Печать чека/ }).count() >= 2 && await page.getByRole('cell', { name: 'Закрыт' }).count() >= 2)
+      const paidAt = new Date(st.pastReceipt.paid_at)
+      const timeZone = 'Asia/Samarkand'
+      await page.getByLabel('День').fill(new Intl.DateTimeFormat('sv-SE', { timeZone }).format(paidAt))
+      const beforeReprint = await page.evaluate(() => window.__prints.length)
+      await page.getByRole('button', { name: 'Печать чека 013' }).click()
+      await page.waitForFunction((before) => window.__prints.length > before, beforeReprint)
+      const reprint = await page.evaluate(() => window.__prints.at(-1))
+      const paidTime = new Intl.DateTimeFormat('ru-RU', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(paidAt)
+      check('повторный чек сохраняет время оплаты и номер смены заказа', reprint.includes('СМЕНА: №77') && reprint.includes(`ВРЕМЯ: ${paidTime}`))
+    }
     await page.nav('Меню')
     await page.waitForTimeout(400)
     await page.screenshot({ path: `${OUT}/${vp.tag}-11-menu-admin.png` })

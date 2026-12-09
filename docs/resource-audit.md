@@ -25,7 +25,7 @@ git worktree list --porcelain
 git -C "<worktree>" status --porcelain=v1 --untracked-files=all
 git -C "<worktree>" hash-object --path "<file>" -- "<file>"
 git rev-parse "6d68db2:<file>"
-git cherry -v origin/erp/morning-review origin/design/erp-workflows
+git cherry -v product/next archive/design/erp-workflows
 gh pr list --repo SharipovAkhror/chicken-fit-cafe --state open
 gh api repos/SharipovAkhror/chicken-fit-cafe/branches/main --jq .protected
 gh api repos/SharipovAkhror/chicken-fit-cafe/rulesets

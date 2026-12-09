@@ -14,7 +14,7 @@
 | `docs/workspace-readiness` | `a2f2514` | Действующие правила, очередь и аудит перенесены в продукт. Остальные материалы сохранены как архив. |
 | `erp/morning-review` | `6d68db2` | Предок `product/next`. [История первой приёмки](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/30). |
 | `feat/shift-one-tap` | `df4484e` | Старая реализация смены с конфликтом с `main` и неуспешным smoke. Текущий сценарий проверяется в `tests/e2e/local-operations.mjs`. [Исходный PR](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/21). |
-| `fix/pos-payment-recording` | `8a2b020` | Сохранён исходный патч печати и оплаты. Исторические чеки проверяются отдельно от новых оплат при приёмке оборудования. [Исходный PR](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/24). |
+| `fix/pos-payment-recording` | `8a2b020` | Перенесена печать исторического чека по сохранённой смене и дате оплаты. Проверка находится в `tests/e2e/smoke.mjs`. Исходный патч сохранён в архиве. [Исходный PR](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/24). |
 | `hotfix/receipt-fit` | `9ee3bf8` | Печатная разметка и фикстуры совпадают с вошедшим исправлением `68601c0`. |
 
 Старые локальные копии с незакоммиченными файлами требуют сверки с исходниками. Ревизия рабочих ресурсов Supabase и Vercel хранится в [инвентаризации](resource-audit.md).
