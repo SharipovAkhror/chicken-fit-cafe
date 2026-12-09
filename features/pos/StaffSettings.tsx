@@ -3,34 +3,53 @@
 import { useEffect, useState } from 'react'
 import { KeyRound, Smartphone } from 'lucide-react'
 import { useRuntime } from '@/features/app/runtime'
-import { PIN_ERR, adminLogoutEverywhere, adminSetPin, adminStaff, defaultDeviceLabel, setDeviceLabel, storeDeviceLabel, storedDeviceLabel, type StaffRow } from '@/data/staff-admin'
+import { PIN_ERR, adminLogoutEverywhere, adminSetPin, adminStaff, defaultDeviceLabel, pendingDeviceLabel, setDeviceLabel, storeDeviceLabel, storedDeviceLabel, storePendingDeviceLabel, type StaffRow } from '@/data/staff-admin'
 
 const ROLE: Record<string, string> = { admin: 'Администратор', cashier: 'Кассир', kitchen: 'Кухня' }
 
 export function DeviceNameSection() {
-  const { session } = useRuntime()
-  const [label, setLabel] = useState(() => storedDeviceLabel() ?? defaultDeviceLabel(session?.staff.name ?? ''))
-  const [msg, setMsg] = useState<string | null>(null)
+  const { session, deviceId } = useRuntime()
+  const [label, setLabel] = useState(() => pendingDeviceLabel() ?? storedDeviceLabel() ?? defaultDeviceLabel(session?.staff.name ?? ''))
+  const [result, setResult] = useState<'saved' | 'pending' | 'failed' | null>(() => pendingDeviceLabel() ? 'pending' : null)
+  const [saving, setSaving] = useState(false)
+  const edit = (value: string) => { setLabel(value); setResult((previous) => previous === 'pending' ? previous : null) }
   const save = async () => {
     const v = label.trim().slice(0, 40)
     if (!v || !session) return
-    storeDeviceLabel(v)
+    setSaving(true)
+    storePendingDeviceLabel(v)
     try {
       const r = await setDeviceLabel(session.token, v)
-      setMsg('ok' in r ? 'Сохранено' : 'Не удалось сохранить на сервере')
-    } catch { setMsg('Сохранено на устройстве, на сервер отправится при следующем входе') }
+      if ('ok' in r) {
+        storeDeviceLabel(r.label)
+        setLabel(r.label)
+        setResult('saved')
+      } else setResult('failed')
+      if (pendingDeviceLabel() === v) storePendingDeviceLabel(null)
+    } catch {
+      setResult('pending')
+    } finally { setSaving(false) }
   }
   return (
     <section className="panel p-4 grid gap-3" aria-labelledby="s-device">
       <h2 id="s-device" className="section-title"><Smartphone size={20} aria-hidden />Это устройство</h2>
-      <label className="grid gap-1">
-        <span className="field-label">Название (видно на заказах: кто и откуда)</span>
-        <input className="input input-lg" maxLength={40} value={label} onChange={(e) => { setLabel(e.target.value); setMsg(null) }} />
-      </label>
-      <div className="flex items-center gap-3">
-        <button className="btn btn-lg" onClick={() => void save()}>Сохранить название</button>
-        {msg && <span className="muted text-sm" role="status">{msg}</span>}
+      <p className="muted text-sm">Выберите «Касса Windows» на компьютере в кафе, а «Телефон» на телефоне сотрудника.</p>
+      <div className="flex flex-wrap gap-2" aria-label="Готовые названия">
+        {['Касса Windows', 'Телефон'].map((name) => <button key={name} className="btn" type="button" aria-pressed={label === name} disabled={saving} onClick={() => edit(name)}>{name}</button>)}
       </div>
+      <label className="grid gap-1">
+        <span className="field-label">Название в истории заказов</span>
+        <input className="input input-lg" maxLength={40} value={label} disabled={saving} onChange={(e) => edit(e.target.value)} />
+      </label>
+      <div className="flex flex-wrap items-center gap-3">
+        <button className="btn btn-lg" disabled={saving || !label.trim()} onClick={() => void save()}>Сохранить название</button>
+        {deviceId && <small className="muted">Код браузера {deviceId.slice(-6)}</small>}
+      </div>
+      {result && <div className={result === 'saved' ? 'banner banner-info' : 'banner banner-warn'} role="status">
+        {result === 'saved' ? 'Название сохранено на сервере' : result === 'pending'
+          ? 'Новое название ещё не дошло до сервера. Когда появится связь, нажмите «Сохранить название» ещё раз.'
+          : 'Сервер не сохранил название. Войдите заново и повторите.'}
+      </div>}
     </section>
   )
 }

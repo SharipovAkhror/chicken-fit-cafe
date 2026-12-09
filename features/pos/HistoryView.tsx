@@ -45,7 +45,7 @@ export function HistoryView({ onOpen }: { onOpen: (o: Order) => void }) {
               <tr key={o.id} onClick={() => onOpen(o)} style={{ cursor: 'pointer', opacity: o.status === 'cancelled' ? 0.55 : 1, height: 52 }}>
                 <td className="font-bold">{o.number}</td>
                 <td>{new Date(o.createdAt).toLocaleTimeString('ru-RU', { timeZone: 'Asia/Samarkand', hour: '2-digit', minute: '2-digit' })}</td>
-                <td>{label(o)}</td>
+                <td>{label(o)}{o.createdDeviceLabel && <span className="muted text-sm block">Создан на устройстве «{o.createdDeviceLabel}»</span>}</td>
                 <td><span className="inline-flex items-center gap-2"><i className="dot" data-tone={isClosed(o) ? 'success' : o.status === 'cancelled' ? 'muted' : 'brand'} />{displayStatus(o)}</span>{o.reopenedAt && o.status !== 'cancelled' ? ' · возобновлён' : ''}{o.dataQuality?.length ? ' · из старой версии' : ''}</td>
                 <td>{o.paymentStatus === 'paid' ? (o.paymentMethod ? PAYMENT_LABEL[o.paymentMethod] : 'оплачен') : 'не оплачен'}</td>
                 <td className="num">{formatUZS(o.total)}</td>

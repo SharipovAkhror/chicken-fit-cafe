@@ -58,7 +58,7 @@ await P.locator('.tile').first().click()
 await P.screenshot({ path: `${OUT}/real-e2e-01-order.png` })
 const framesBefore = kds.st.wsFrames
 const t0 = t()
-await P.getByRole('button', { name: 'Кухня' }).last().click()
+await P.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
 await P.getByText('Отправлено на кухню').waitFor()
 // KDS: заказ должен появиться без перезагрузки
 const card = kds.page.locator('article', { hasText: `Стол ${TABLE}` })

@@ -10,6 +10,29 @@ const BASE = process.env.BASE || 'http://localhost:3100'
 const OUT = process.env.SHOTS || 'test-results/shots'
 mkdirSync(OUT, { recursive: true })
 const exe = process.env.CHROME || (existsSync('/usr/bin/google-chrome') ? '/usr/bin/google-chrome' : undefined) // иначе chromium Playwright (npx playwright install chromium)
+const baseMenu = JSON.parse(readFileSync(new URL('../../content/menu.json', import.meta.url), 'utf8'))
+
+function seedCatalog() {
+  const categories = baseMenu.categories.map((c, index) => ({ id: c.id, title_ru: c.title.ru, sort_order: index, is_active: true }))
+  let sort = 0
+  const menu = new Map(baseMenu.categories.flatMap((c) => c.items.map((i) => [i.id, {
+    id: i.id, category_id: c.id, name_ru: i.name.ru, price: i.price, weight: i.weight, image_url: i.image,
+    available: i.available !== false, unit: i.unit ?? 'portion', price_per_kg: i.unit === 'kg' ? i.price : null,
+    sort_order: ++sort, is_deleted: false, needs_review: false,
+  }])))
+  return { categories, menu }
+}
+
+function updateCatalog(menu, columns) {
+  const row = menu.get(columns.id) ?? { id: columns.id }
+  const fields = {
+    categoryId: 'category_id', nameRu: 'name_ru', price: 'price', available: 'available', imageUrl: 'image_url',
+    kind: 'kind', unit: 'unit', pricePerKg: 'price_per_kg', weight: 'weight', sortOrder: 'sort_order',
+    options: 'options', isKitchen: 'is_kitchen', isDeleted: 'is_deleted', needsReview: 'needs_review',
+  }
+  for (const [field, column] of Object.entries(fields)) if (field in columns) row[column] = columns[field]
+  menu.set(row.id, row)
+}
 
 // Как 17 реальных заказов 04.10.2026: оплачен, но status='sent' (кухонный экран не используется) — должен считаться закрытым.
 function stuckPaidOrder() {
@@ -46,16 +69,43 @@ function historyOrders() {
   return out
 }
 function fakeServer() {
-  const st = { applied: [], snapshots: [], orders: new Map(), shifts: new Map(), legacyOrders: 0 }
+  const st = { applied: [], snapshots: new Set(), orders: new Map(), shifts: new Map(), legacyOrders: 0 }
+  st.pastReceipt = { ...stuckPaidOrder(), shift_id: '00000000-0000-4000-8000-000000000077' }
+  const pastShift = { id: st.pastReceipt.shift_id, number: 77, cashier_name: 'Кассир 1', status: 'closed',
+    opened_at: new Date(Date.now() - 7200_000).toISOString(), closed_at: new Date(Date.now() - 3500_000).toISOString(), initial_cash: 0, source: 'pos' }
+  const { categories, menu } = seedCatalog()
   const tables = Array.from({ length: 8 }, (_, i) => ({ id: String(i + 1), name: `Стол ${i + 1}`, zone: i < 6 ? '1 этаж' : 'Антресоль', capacity: 4, sort_order: i + 1 }))
   const handle = (fn, a) => {
     switch (fn) {
       case 'pos_login': return a.p_pin === '12345678' ? { token: 't', expires_at: new Date(Date.now() + 36e5).toISOString(), staff: { id: 's', name: 'Администратор', role: 'admin' } }
         : a.p_pin === '1234' ? { token: 't', expires_at: new Date(Date.now() + 36e5).toISOString(), staff: { id: 'c', name: 'Кассир 1', role: 'cashier' } } : { error: 'invalid_pin' }
-      case 'pos_apply_mutation': st.applied.push(a.p_kind); (st.payloads ||= []).push({ kind: a.p_kind, payload: a.p_payload }); if (a.p_kind === 'table.upsert') { const t = a.p_payload, i = tables.findIndex((x) => x.id === t.id); if (t.isActive === false) { if (i >= 0) tables.splice(i, 1) } else { const row = { id: t.id, name: t.name, zone: t.zone, capacity: t.capacity, sort_order: t.sortOrder }; if (i >= 0) tables[i] = row; else tables.push(row) } } if (a.p_kind === 'legacy.order') st.legacyOrders++; return { duplicate: false, result: {} }
-      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [stuckPaidOrder(), ...(st.history ||= historyOrders())], shifts: [], menu: [], categories: [], tables }
-      case 'rescue_store_snapshot': st.snapshots.push(a.p_snapshot.sha256); return { id: 'x', duplicate: false }
+      case 'pos_apply_mutation': {
+        const { p_kind: kind, p_payload: payload } = a
+        st.applied.push(kind)
+        ;(st.payloads ||= []).push({ kind, payload })
+        if (kind === 'table.upsert') {
+          const index = tables.findIndex((table) => table.id === payload.id)
+          if (payload.isActive === false) {
+            if (index >= 0) tables.splice(index, 1)
+          } else {
+            const row = { id: payload.id, name: payload.name, zone: payload.zone, capacity: payload.capacity, sort_order: payload.sortOrder }
+            if (index >= 0) tables[index] = row
+            else tables.push(row)
+          }
+        }
+        if (kind === 'legacy.order') st.legacyOrders++
+        if (kind === 'menu.upsert' || (kind === 'legacy.menu' && !menu.has(payload.id))) updateCatalog(menu, payload)
+        return { duplicate: false, result: kind === 'menu.upsert' ? { id: payload.id } : {} }
+      }
+      case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [st.pastReceipt, ...(st.extraOrders ?? []), ...(st.history ||= historyOrders())], shifts: [pastShift], menu: [...menu.values()], categories, tables }
+      case 'rescue_store_snapshot': {
+        const sha = a.p_snapshot.sha256
+        const duplicate = st.snapshots.has(sha)
+        st.snapshots.add(sha)
+        return { id: sha, duplicate }
+      }
       case 'rescue_verify': return { orders_by_day: {}, orders: st.legacyOrders, shifts: 0 }
+      case 'rescue_verify_receipts': return { checked: a.p_receipts.length, missing: 0, conflicting: 0 }
       case 'rescue_save_report': case 'pos_logout': return null
       case 'report_shift': return { number: 1, cashier_name: 'Кассир 1', opened_at: new Date().toISOString(), initial_cash: 100000, orders_count: 1, total_revenue: 61000, cash_revenue: 61000, click_revenue: 0, discount_total: 0, expected_cash: 161000, dine_in: 1, takeaway: 0, delivery: 0, cancelled_count: 0, unpaid_open_count: 0, top_items: [{ name: 'Супер Комбо Chicken', qty: 1, revenue: 45000 }] }
       case 'report_sales': return { totals: { orders: 42, revenue: 2350000, cash: 1800000, click: 550000, discounts: 45000, cancelled: 1, unpaid_open: 0 },
@@ -90,7 +140,9 @@ const legacyFixture = {
 /** Все запросы к Supabase перехватываются: RPC — поддельный сервер, REST/realtime — блок. Реальная БД не используется. */
 async function mockSupabase(ctx) {
   const server = fakeServer()
-  await ctx.route(/\.supabase\.co\//, async (route) => {
+  const origin = new URL(BASE).origin
+  await ctx.route((url) => url.hostname.endsWith('.supabase.co') ||
+    (url.origin === origin && /^\/(?:rest\/v1\/rpc|storage\/v1\/object\/menu-photos)\//.test(url.pathname)), async (route) => {
     const url = route.request().url()
     if (url.includes('/storage/v1/object/menu-photos/')) { const buf = route.request().postDataBuffer() || Buffer.alloc(0); (server.st.uploads ||= []).push({ url, webp: buf.includes('image/webp'), size: buf.length }); return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ Key: url.split('/object/')[1] }) }) }
     if (!url.includes('/rest/v1/rpc/')) return route.abort()
@@ -107,7 +159,7 @@ async function run() {
   const results = []
   const check = (name, ok) => { results.push([name, ok]); console.log(ok ? 'PASS' : 'FAIL', name) }
   for (const vp of [{ w: 1366, h: 768, tag: 'pos-1366' }, { w: 390, h: 844, tag: 'phone-390' }, { w: 1920, h: 1080, tag: 'pos-1920' }]) {
-    const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1 })
+    const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 1, serviceWorkers: 'block' })
     const { st } = await mockSupabase(ctx)
     // legacy-данные v1 кладём ДО загрузки приложения (как на реальной кассе)
     await ctx.addInitScript((fx) => { if (!sessionStorage.getItem('seeded')) { for (const [k, v] of Object.entries(fx)) localStorage.setItem(k, v); sessionStorage.setItem('seeded', '1') } }, legacyFixture)
@@ -122,10 +174,12 @@ async function run() {
       await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Ещё' }).click()
       await page.getByRole('menuitem', { name }).click()
     }
+    const snapshotResponse = vp.tag === 'pos-1366'
+      ? page.waitForResponse((response) => response.url().endsWith('/rest/v1/rpc/rescue_store_snapshot'))
+      : null
     await page.goto(`${BASE}/pos`)
-    await page.getByText('Введите PIN сотрудника').waitFor()
-    await page.waitForTimeout(800)
-    if (vp.tag === 'pos-1366') check('снимок legacy отправлен до входа', st.snapshots.length === 1)
+    await page.getByLabel('PIN сотрудника').waitFor()
+    if (snapshotResponse) check('снимок legacy отправлен до входа', (await snapshotResponse).ok() && st.snapshots.size === 1)
     await page.screenshot({ path: `${OUT}/${vp.tag}-01-pin.png` })
     for (const d of '0000') await page.getByRole('button', { name: d, exact: true }).click()
     await page.getByRole('button', { name: 'Войти' }).click()
@@ -146,6 +200,7 @@ async function run() {
     }
     // смена
     await page.nav('Смена')
+    await page.getByRole('button', { name: 'Открыть вручную' }).click()
     await page.getByRole('button', { name: '100 000' }).click()
     await page.screenshot({ path: `${OUT}/${vp.tag}-03-shift-open.png` })
     await page.getByRole('button', { name: 'Открыть смену' }).click()
@@ -153,12 +208,9 @@ async function run() {
     // заказ
     await page.nav('Столы')
     await page.getByRole('button', { name: /^Стол 1,/ }).click()
-    const pickGarnishIfAsked = async () => {
-      const dlg = page.getByRole('dialog')
-      if (await dlg.count()) await dlg.getByRole('button', { name: 'Пюре + Рис' }).first().click()
-    }
-    await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
-    await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
+    const borscht = page.getByRole('button', { name: /^Борщ домашний,/ })
+    await borscht.click()
+    await borscht.click()
     if (vp.tag === 'pos-1366') {
       // смесь гарниров: полпорции, Пюре + Рис + Гречка, Пюре +10%
       await page.getByRole('tab', { name: /Гарниры/ }).click()
@@ -233,7 +285,7 @@ async function run() {
       await page.getByLabel('Правка позиции').getByRole('button', { name: 'Готово' }).click()
     }
     await page.evaluate(() => { window.__prints = []; window.print = () => { window.__printed = (window.__printed || 0) + 1; window.__prints.push(document.getElementById('receipt-print-wrapper').outerHTML) } })
-    await page.getByRole('button', { name: 'Кухня' }).last().click()
+    await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
     // после отправки на кухню касса сама возвращается к столам (как в v1)
     await page.getByRole('button', { name: /^Стол 1, занят/ }).waitFor()
     await page.screenshot({ path: `${OUT}/${vp.tag}-04b-tables-busy.png` })
@@ -247,6 +299,11 @@ async function run() {
       check('перенос счёта со стола 1 на 3 (order.upsert tableId=3)', (st.payloads || []).some((x) => x.kind === 'order.upsert' && x.payload.tableId === '3'))
       // кухня до оплаты: видит отправленный заказ (оплаченный «зависший» №013 — нет), начинает готовить
       await page.nav('Кухня')
+      const queue = page.getByRole('group', { name: 'Заказы по статусу' })
+      await queue.getByRole('button', { name: /К выдаче/ }).click()
+      check('фильтр кухни показывает выбранный этап', await queue.getByRole('button', { name: /К выдаче/, pressed: true }).count() === 1
+        && await page.getByRole('button', { name: 'Начать готовить' }).count() === 0)
+      await queue.getByRole('button', { name: /Все/ }).click()
       await page.waitForTimeout(400)
       await page.screenshot({ path: `${OUT}/${vp.tag}-06-kitchen.png` })
       check('заказ виден на кухне, оплаченный №013 — нет', await page.getByRole('button', { name: 'Начать' }).count() === 1)
@@ -272,11 +329,12 @@ async function run() {
     await page.screenshot({ path: `${OUT}/${vp.tag}-05b-paid-closed.png` })
     await page.waitForTimeout(1000)
     const paidPayload = (st.payloads || []).filter((x) => x.kind === 'order.upsert' && x.payload.paymentStatus === 'paid').at(-1)?.payload
-    check(`${vp.tag} на сервер ушло paid + ${vp.tag === 'pos-1366' ? 'cooking (кухня уже готовит)' : 'completed'}`, paidPayload?.status === (vp.tag === 'pos-1366' ? 'cooking' : 'completed'))
+    const paidKitchenStatus = vp.tag === 'pos-1366' ? 'cooking' : 'sent'
+    check(`${vp.tag} на сервер ушёл оплаченный заказ со статусом кухни ${paidKitchenStatus}`, paidPayload?.status === paidKitchenStatus && !!paidPayload.kitchenSentAt)
     if (vp.tag === 'pos-1366') {
       const prints = await page.evaluate(() => window.__prints)
       const payPrints = prints.slice(printsBeforePay)
-      check('при оплате по умолчанию печатается только чек гостю (без бегунка)', payPrints.length === 1 && payPrints[0].includes('data-kind="receipt"') && payPrints[0].includes('КАССОВЫЙ ЧЕК ПРОДАЖИ'))
+      check('при оплате по умолчанию печатается только чек гостю (без бегунка)', payPrints.length === 1 && payPrints[0].includes('data-kind="receipt"') && payPrints[0].includes('ЧЕК CHICKENFIT (НЕФИСКАЛЬНЫЙ)'))
       check('бегунок печатается только по кнопке «Кухня»', prints.length === 2 && prints[0].includes('data-kind="kitchen"') && prints[0].includes('ЗАКАЗ НА КУХНЮ'))
       check('чек в разметке v1: лента 80 мм (paper-80mm), без QR', prints[1].includes('paper-80mm') && !prints[1].includes('<svg'))
       const css = await page.evaluate(() => [...document.styleSheets].map((ss) => { try { return [...ss.cssRules].map((r) => r.cssText).join('\n') } catch { return '' } }).join('\n'))
@@ -297,36 +355,72 @@ async function run() {
       check('своя цена уходит на сервер (price ≠ originalPrice → аудит)', (st.payloads || []).some((x) => x.kind === 'order.upsert' && x.payload.items?.some((i) => i.name === 'Гуляш с гарниром' && i.price === 30000 && i.originalPrice === 35000 && i.qty === 2)))
       check('скидка 10% из окна оплаты в заказе', (st.payloads || []).some((x) => x.kind === 'order.upsert' && x.payload.paymentStatus === 'paid' && Number(x.payload.discountPercent) === 10))
     }
-    // кухня после оплаты: начатый кухней заказ остаётся до «Выдано», оплаченный неначатый — нет
+    // Отправленный на кухню заказ остаётся после оплаты до выдачи.
     await page.nav('Кухня')
     await page.waitForTimeout(400)
     if (vp.tag === 'pos-1366') {
       check('кухня: оплаченный, но уже готовящийся заказ остаётся на экране', await page.getByRole('button', { name: 'Готово' }).count() === 1)
-      await page.getByRole('button', { name: 'Готово' }).click()
-      await page.getByRole('button', { name: 'Выдано' }).click()
-      await page.waitForTimeout(300)
+    } else {
+      check(`${vp.tag} кухня получает оплаченный заказ до начала готовки`, await page.getByRole('button', { name: 'Начать' }).count() === 1)
+      await page.getByRole('button', { name: 'Начать' }).click()
     }
+    await page.getByRole('button', { name: 'Готово' }).click()
+    await page.getByRole('button', { name: 'Выдано' }).click()
+    await page.getByText('Нет заказов на кухне').waitFor()
     check(`${vp.tag} кухня пуста после оплаты/выдачи`, await page.getByText('Нет заказов на кухне').count() === 1)
     if (vp.tag === 'pos-1366') {
       // как на проде: «С собой» → блюдо → сразу «Оплатить» (без «Кухня»), чек выключен
       await page.nav('Столы')
       await page.getByRole('button', { name: 'С собой' }).click()
-      await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
+      await borscht.click()
       const printedBefore = await page.evaluate(() => window.__printed || 0)
       await page.getByRole('button', { name: 'Оплатить' }).click()
+      check('кухонные блюда явно помечены как неотправленные, быстрая оплата сохраняется',
+        await page.getByText('Эти блюда ещё не отправлены на кухню.').isVisible()
+        && !(await page.getByRole('checkbox', { name: 'Отправить на кухню' }).isChecked()))
       await page.getByRole('checkbox', { name: 'Печатать чек' }).uncheck()
       await page.getByRole('button', { name: 'Оплачено', exact: true }).click()
       await page.getByRole('status').filter({ hasText: /оплачен и закрыт/ }).waitFor()
       await page.waitForTimeout(800)
-      check('«С собой» оплачен сразу → закрыт, не висит в «С собой и доставка»', await page.getByText('Сейчас нет заказов навынос').count() === 1)
+      check('«С собой» оплачен сразу → закрыт, не висит в «С собой и доставка»', await page.getByRole('region', { name: 'С собой и доставка' }).count() === 0)
       check('чек выключен, бегунок не выбран → ничего не печатается', (await page.evaluate(() => window.__printed || 0)) - printedBefore === 0)
+
+      await page.getByRole('button', { name: 'Стол 1, свободен', exact: true }).click()
+      await page.getByLabel('Поиск блюда').fill('борщ')
+      await borscht.click()
+      const pay = page.getByRole('button', { name: /^Оплатить/ })
+      await pay.click()
+      const checkout = page.getByRole('dialog', { name: /^Оплата/ })
+      await checkout.getByRole('button', { name: 'Закрыть', exact: true }).focus()
+      await page.keyboard.press('Shift+Tab')
+      check('Tab остаётся внутри оплаты', await checkout.getByRole('button', { name: 'Оплачено', exact: true }).evaluate((el) => el === document.activeElement))
+      await page.keyboard.press('Escape')
+      await checkout.waitFor({ state: 'detached' })
+      check('Escape закрывает оплату и возвращает фокус к заказу', await pay.evaluate((el) => el === document.activeElement))
+      await pay.click()
+      const tender = checkout.getByRole('textbox', { name: 'Получено наличными' })
+      await tender.fill('1000')
+      check('введённая сумма меньше итога блокирует оплату', await checkout.getByText('Не хватает', { exact: true }).isVisible()
+        && await checkout.getByRole('button', { name: 'Оплачено', exact: true }).isDisabled())
+      await checkout.getByRole('button', { name: 'Без сдачи', exact: true }).click()
+      await checkout.getByRole('checkbox', { name: 'Отправить на кухню' }).check()
+      const sentPaid = page.waitForResponse((response) => {
+        if (!response.url().includes('/rest/v1/rpc/pos_apply_mutation')) return false
+        const mutation = response.request().postDataJSON()
+        return mutation.p_kind === 'order.upsert' && mutation.p_payload?.tableId === '1' && mutation.p_payload?.paymentStatus === 'paid'
+      })
+      await checkout.getByRole('button', { name: 'Оплатить и отправить', exact: true }).click()
+      const payment = (await sentPaid).request().postDataJSON().p_payload
+      await page.getByRole('button', { name: 'Стол 1, свободен', exact: true }).waitFor()
+      check('«Оплатить и отправить» закрывает счёт и отправляет одну мутацию с кухонным статусом', payment.status === 'sent' && !!payment.kitchenSentAt && payment.changeAmount === 0)
+      check('отправка на кухонный экран не включает печать бегунка', (await page.evaluate(() => window.__printed || 0)) === printedBefore)
     }
     if (vp.tag === 'pos-1366') {
       // v3 столы: пречек → «Счёт выдан», объединение, отмена с причиной (аудит)
       const fill = async (n) => {
         await page.getByRole('button', { name: new RegExp(`^Стол ${n},`) }).click()
-        await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
-        await page.getByRole('button', { name: 'Кухня' }).last().click()
+        await borscht.click()
+        await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
         await page.getByRole('button', { name: new RegExp(`^Стол ${n}, занят`) }).waitFor()
       }
       await fill(2); await fill(6)
@@ -341,8 +435,8 @@ async function run() {
       await page.getByRole('dialog').getByRole('button', { name: 'Стол 2, занят', exact: true }).click()
       await page.getByRole('button', { name: 'Стол 6, свободен' }).waitFor()
       await page.waitForTimeout(800)
-      const merged = (st.payloads || []).find((x) => x.kind === 'order.cancel' && x.payload.mergedInto)
-      check('объединение столов (#9): стол 6 → стол 2, order.cancel с mergedInto', !!merged && /Объединён/.test(merged.payload.reason))
+      const merged = (st.payloads || []).find((x) => x.kind === 'order.merge' && x.payload.sourceId)
+      check('объединение столов (#9): одна мутация на оба заказа', !!merged && /Объединён/.test(merged.payload.reason))
       await page.getByRole('button', { name: 'Действия: Стол 2' }).click()
       await page.getByRole('menuitem', { name: 'Отменить заказ…' }).click()
       await page.getByRole('dialog').getByRole('button', { name: 'Гость ушёл' }).click()
@@ -362,7 +456,7 @@ async function run() {
       await page.getByRole('dialog').getByRole('button', { name: 'Да, возобновить', exact: true }).click()
       await page.getByText('Ранее оплачено').waitFor()
       check('возобновление: pos_reopen_order с причиной, касса показывает «Ранее оплачено»', st.reopens?.[0]?.p_reason === 'Добавить позиции')
-      await page.locator('.pcard').first().click(); await page.waitForTimeout(150); await pickGarnishIfAsked()
+      await borscht.click()
       await page.getByRole('button', { name: 'Оплатить' }).click()
       await page.screenshot({ path: `${OUT}/pos-1366-28-reopen-pay.png` })
       check('окно оплаты возобновлённого заказа: «К доплате»', await page.getByRole('dialog').getByText('К доплате').count() === 1)
@@ -377,12 +471,28 @@ async function run() {
     await page.waitForTimeout(800)
     await page.screenshot({ path: `${OUT}/${vp.tag}-07-xreport.png` })
     await page.nav('Отчёты')
-    await page.getByText('По дням').waitFor()
+    await page.getByRole('heading', { name: 'Выручка по дням' }).waitFor()
+    const reportColors = await page.getByText('сум по оплаченным заказам', { exact: true }).evaluate((el) => {
+      const card = el.closest('.panel')
+      return { text: getComputedStyle(el).color, background: card && getComputedStyle(card).backgroundColor }
+    })
+    check(`${vp.tag} итог выручки виден на контрастной карточке`, Boolean(reportColors.background && reportColors.background !== reportColors.text))
     await page.screenshot({ path: `${OUT}/${vp.tag}-08-reports.png`, fullPage: vp.tag === 'phone-390' })
     await page.nav('Заказы')
     await page.waitForTimeout(400)
     await page.screenshot({ path: `${OUT}/${vp.tag}-10-history.png` })
-    if (vp.tag === 'pos-1366') check('оплаченные заказы в истории со статусом «Закрыт»', await page.getByRole('button', { name: /Печать чека/ }).count() >= 2 && await page.getByRole('cell', { name: 'Закрыт' }).count() >= 2)
+    if (vp.tag === 'pos-1366') {
+      check('оплаченные заказы в истории со статусом «Закрыт»', await page.getByRole('button', { name: /Печать чека/ }).count() >= 2 && await page.getByRole('cell', { name: 'Закрыт' }).count() >= 2)
+      const paidAt = new Date(st.pastReceipt.paid_at)
+      const timeZone = 'Asia/Samarkand'
+      await page.getByLabel('День').fill(new Intl.DateTimeFormat('sv-SE', { timeZone }).format(paidAt))
+      const beforeReprint = await page.evaluate(() => window.__prints.length)
+      await page.getByRole('button', { name: 'Печать чека 013' }).click()
+      await page.waitForFunction((before) => window.__prints.length > before, beforeReprint)
+      const reprint = await page.evaluate(() => window.__prints.at(-1))
+      const paidTime = new Intl.DateTimeFormat('ru-RU', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(paidAt)
+      check('повторный чек сохраняет время оплаты и номер смены заказа', reprint.includes('СМЕНА: №77') && reprint.includes(`ВРЕМЯ: ${paidTime}`))
+    }
     await page.nav('Меню')
     await page.waitForTimeout(400)
     await page.screenshot({ path: `${OUT}/${vp.tag}-11-menu-admin.png` })
@@ -444,6 +554,15 @@ async function run() {
       await page.waitForTimeout(1200)
       const wk = (st.payloads || []).find((x) => x.kind === 'menu.upsert' && x.payload.nameRu === 'Крылья на вес')?.payload
       check('весовой товар: kind=weighted, unit=kg, цена за кг, варианты', !!wk && wk.kind === 'weighted' && wk.unit === 'kg' && wk.pricePerKg === 95000 && wk.options?.variants?.join() === 'Классика,BBQ' && wk.options?.extras?.join() === 'Острый')
+      await page.getByRole('button', { name: 'Изменить Салат дня' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Убрать из меню' }).click()
+      await page.getByRole('dialog').getByRole('button', { name: 'Да, убрать' }).click()
+      await page.getByRole('button', { name: 'Изменить Салат дня' }).waitFor({ state: 'hidden' })
+      await page.getByText(/^Архив блюд/).click()
+      await page.getByRole('button', { name: 'Вернуть в стоп-лист' }).click()
+      const restored = page.getByRole('switch', { name: 'В продаже: Салат дня' })
+      await restored.waitFor()
+      check('блюдо из архива возвращается в стоп-лист с прежней ценой', !(await restored.isChecked()) && await page.getByRole('button', { name: 'Изменить Салат дня' }).getByText('27 000').count() === 1)
       // столы — в «Настройках»
       await page.nav('Настройки')
       await page.getByRole('button', { name: 'Добавить стол' }).click()
@@ -471,21 +590,47 @@ async function run() {
     }
     await ctx.close()
   }
+  // Чек создан раньше горизонта истории, но оплаченный сегодня заказ нужен на кухне той же кассы.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 1080, height: 1920 }, serviceWorkers: 'block' })
+    const { st } = await mockSupabase(ctx)
+    const original = stuckPaidOrder()
+    const tender = new Date().toISOString()
+    st.extraOrders = [{
+      ...original, id: '00000000-0000-4000-8000-000000000014', order_number: '014',
+      created_at: new Date(Date.now() - 4 * 86400_000).toISOString(), paid_at: tender,
+      kitchen_sent_at: tender, updated_at: tender,
+    }]
+    const page = await ctx.newPage()
+    await page.goto(`${BASE}/pos`)
+    await page.getByLabel('PIN сотрудника').fill('12345678')
+    await page.getByRole('button', { name: 'Войти' }).click()
+    await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Кухня', exact: true }).click()
+    const receipt = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '№014', exact: true }) })
+    await receipt.waitFor()
+    check('кухня кассы получает старый заказ, оплаченный сегодня', await receipt.getByText('Стол 5 · оплачен').isVisible())
+    await ctx.close()
+  }
   // тёмная тема
   {
-    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 } })
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, serviceWorkers: 'block' })
     await mockSupabase(ctx)
     const page = await ctx.newPage()
     page.nav = (name) => page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name, exact: true }).click()
     { const shot = page.screenshot.bind(page); page.screenshot = (o = {}) => shot({ animations: 'disabled', ...o }) }
     await page.goto(`${BASE}/pos`)
-    await page.getByText('Введите PIN сотрудника').waitFor()
-    await page.waitForTimeout(500)
-    await page.evaluate(async () => {
-      await new Promise((res) => { const r = indexedDB.open('cf2'); r.onsuccess = () => { const db = r.result; const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put({ key: 'theme', value: 'dark' }); tx.oncomplete = res; tx.onerror = res } ; r.onerror = res })
-    })
+    await page.getByLabel('PIN сотрудника').waitFor()
+    await page.getByLabel('PIN сотрудника').fill('12345678')
+    await page.getByRole('button', { name: 'Войти' }).click()
+    await page.nav('Настройки')
+    await page.getByRole('radio', { name: 'Тёмная' }).click()
+    await page.locator('.pos[data-theme=dark]').waitFor()
+    check('тёмная тема применяется сразу через настройки', await page.getByRole('radio', { name: 'Тёмная', checked: true }).count() === 1)
+    await page.getByRole('main').getByRole('button', { name: 'Выйти', exact: true }).click()
+    await page.getByLabel('PIN сотрудника').waitFor()
     await page.reload()
-    await page.getByText('Введите PIN сотрудника').waitFor()
+    await page.locator('.pos[data-theme=dark] .login').waitFor()
+    check('тёмная тема сохраняется после перезагрузки на экране входа', await page.getByLabel('PIN сотрудника').isVisible())
     await page.screenshot({ path: `${OUT}/pos-1366-12-pin-dark.png` })
     for (const d of '12345678') await page.getByRole('button', { name: d, exact: true }).click()
     await page.getByRole('button', { name: 'Войти' }).click()
@@ -493,10 +638,14 @@ async function run() {
     await page.waitForTimeout(800)
     await page.screenshot({ path: `${OUT}/pos-1366-18-tables-dark.png` })
     await page.getByRole('button', { name: /^Стол 1,/ }).click()
-    await page.locator('.pcard').first().click()
-    await page.locator('.pcard').nth(1).click()
-    const wd = page.getByRole('dialog'); if (await wd.count()) { for (const d of '650') await wd.getByRole('button', { name: d, exact: true }).click(); await page.screenshot({ path: `${OUT}/pos-1366-24-weight-dark.png` }); await wd.getByRole('button', { name: /^Добавить/ }).click() }
-    await page.getByLabel('Позиции заказа').getByRole('button', { name: /^Изменить: Chicken/ }).click()
+    await page.getByRole('button', { name: /^Борщ домашний,/ }).click()
+    await page.locator('.pcard', { hasText: 'Chicken кг' }).click()
+    const wd = page.getByRole('dialog')
+    await wd.getByRole('radio', { name: 'Крылья' }).click()
+    for (const d of '650') await wd.getByRole('button', { name: d, exact: true }).click()
+    await page.screenshot({ path: `${OUT}/pos-1366-24-weight-dark.png` })
+    await wd.getByRole('button', { name: /^Добавить/ }).click()
+    await page.getByLabel('Позиции заказа').getByRole('button', { name: /^Изменить: Chicken Крылья/ }).click()
     await page.screenshot({ path: `${OUT}/pos-1366-25-edit-dark.png` })
     await page.getByLabel('Правка позиции').getByRole('button', { name: 'Готово' }).click()
     await page.screenshot({ path: `${OUT}/pos-1366-19-order-dark.png` })
@@ -507,14 +656,14 @@ async function run() {
   }
   // кассир на планшете 1180×820: отмена отправленного на кухню заказа — без PIN (решение владельца 06.10), одно подтверждение
   {
-    const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 } })
+    const ctx = await browser.newContext({ viewport: { width: 1180, height: 820 }, serviceWorkers: 'block' })
     const { st } = await mockSupabase(ctx)
     await ctx.addInitScript((fx) => { if (!sessionStorage.getItem('seeded')) { for (const [k, v] of Object.entries(fx)) localStorage.setItem(k, v); sessionStorage.setItem('seeded', '1') } }, legacyFixture)
     const page = await ctx.newPage()
     { const shot = page.screenshot.bind(page); page.screenshot = (o = {}) => shot({ animations: 'disabled', ...o }) }
     page.nav = (name) => page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name, exact: true }).click()
     await page.goto(`${BASE}/pos`)
-    await page.getByText('Введите PIN сотрудника').waitFor()
+    await page.getByLabel('PIN сотрудника').waitFor()
     await page.screenshot({ path: `${OUT}/tab-1180-01-pin.png` })
     for (const d of '1234') await page.getByRole('button', { name: d, exact: true }).click()
     await page.getByRole('button', { name: 'Войти' }).click()
@@ -523,9 +672,11 @@ async function run() {
     await page.screenshot({ path: `${OUT}/tab-1180-02-tables.png` })
     await page.evaluate(() => { window.print = () => {} })
     await page.getByRole('button', { name: /^Стол 1,/ }).click()
-    for (let i = 0; i < 2; i++) { await page.locator('.pcard').first().click(); await page.waitForTimeout(150); const dlg = page.getByRole('dialog'); if (await dlg.count()) await dlg.getByRole('button', { name: 'Пюре + Рис' }).first().click() }
+    const dish = page.getByRole('button', { name: /^Борщ домашний,/ })
+    await dish.click()
+    await dish.click()
     await page.screenshot({ path: `${OUT}/tab-1180-03-order.png` })
-    await page.getByRole('button', { name: 'Кухня' }).last().click()
+    await page.getByRole('button', { name: 'Отправить на кухню', exact: true }).click()
     await page.getByRole('button', { name: /^Стол 1, занят/ }).waitFor()
     await page.getByRole('button', { name: 'Действия: Стол 1' }).click()
     await page.getByRole('menuitem', { name: 'Отменить заказ…' }).click()

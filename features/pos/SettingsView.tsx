@@ -9,18 +9,31 @@ import type { Paper } from './receipt-v1'
 import { TablesAdmin } from './TablesAdmin'
 import { DeviceNameSection, PinAdminSection } from './StaffSettings'
 import { SyncBadge } from './common'
+import { DataHealth } from './DataHealth'
 
 const ROLE: Record<string, string> = { admin: 'Администратор', cashier: 'Кассир', kitchen: 'Кухня' }
 
 export function SettingsView({ paper, setPaper, rescue }: { paper: Paper; setPaper: (p: Paper) => void; rescue: RescueView | null }) {
   const { db, session, logout } = useRuntime()
-  const [theme, toggleTheme] = useTheme()
+  const [theme, setTheme] = useTheme()
   const prefs = useLiveQuery(async () => ({ r: (await db.kv.get('pref:printReceipt'))?.value, k: (await db.kv.get('pref:printKitchen'))?.value }), [db])
   const receipt = (prefs?.r as boolean | undefined) ?? true
   const kitchen = (prefs?.k as boolean | undefined) ?? false
   const isAdmin = session?.staff.role === 'admin'
   return (
     <div className="page grid gap-5" style={{ maxWidth: 820 }}>
+      {session?.staff.role !== 'kitchen' && <DataHealth />}
+      {session?.staff.role !== 'kitchen' && (
+        <details className="panel p-4">
+          <summary className="section-title cursor-pointer">Первый запуск кассы и телефона</summary>
+          <ol className="list-decimal pl-5 pt-3 space-y-2 text-sm">
+            <li>На компьютере кафе откройте эту страницу и добавьте её в закладки браузера. Первый вход требует интернета.</li>
+            <li>Администратор назначает личные коды в разделе «PIN сотрудников». На кассе и на телефоне каждый входит под своим PIN.</li>
+            <li>В разделе «Это устройство» сохраните «Касса Windows» или «Телефон». Название будет видно в истории заказов.</li>
+            <li>После отправки всех заказов скачайте копию через «Данные и бэкап» на Windows и сохраните её в закрытой папке.</li>
+          </ol>
+        </details>
+      )}
       <section className="panel p-4 grid gap-3" aria-labelledby="s-print">
         <h2 id="s-print" className="section-title"><Printer size={20} aria-hidden />Печать</h2>
         <div className="setting-row">
@@ -43,8 +56,8 @@ export function SettingsView({ paper, setPaper, rescue }: { paper: Paper; setPap
         <div className="setting-row">
           <span><b>Тема</b><span className="muted text-sm block">Тёмная удобнее вечером</span></span>
           <div className="seg" role="radiogroup" aria-label="Тема">
-            <button role="radio" aria-checked={theme !== 'dark'} onClick={() => theme === 'dark' && toggleTheme()}>Светлая</button>
-            <button role="radio" aria-checked={theme === 'dark'} onClick={() => theme !== 'dark' && toggleTheme()}>Тёмная</button>
+            <button role="radio" aria-checked={theme === 'light'} onClick={() => setTheme('light')}>Светлая</button>
+            <button role="radio" aria-checked={theme === 'dark'} onClick={() => setTheme('dark')}>Тёмная</button>
           </div>
         </div>
       </section>

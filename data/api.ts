@@ -7,11 +7,26 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 export type StaffRole = 'cashier' | 'kitchen' | 'admin'
 export type Staff = { id: string; name: string; role: StaffRole }
 export type LoginResult = { token: string; expires_at: string; staff: Staff } | { error: 'invalid_pin' | 'too_many_attempts' }
+export type ShiftAliasRow = { id: string; canonical_shift_id: string; has_close_attempt?: boolean }
+export type DeliveryHandoff = {
+  order_id: string
+  number: string
+  sent_at: string
+  sent_by: string
+  sent_from_here: boolean
+  accepted_at: string | null
+  accepted_by: string | null
+  cancelled: boolean
+  order_version: number
+  total: number
+}
 export type PullResult = {
   server_time: string
   staff: Staff
   orders: Record<string, unknown>[]
   shifts: Record<string, unknown>[]
+  shift_aliases?: ShiftAliasRow[]
+  delivery_handoffs?: DeliveryHandoff[]
   menu: Record<string, unknown>[]
   categories: Record<string, unknown>[]
   tables: Record<string, unknown>[]
@@ -25,6 +40,7 @@ export interface Api {
   storeSnapshot(snapshot: unknown): Promise<{ id: string; duplicate: boolean }>
   saveRescueReport(token: string, sha256: string, report: unknown): Promise<void>
   rescueVerify(token: string): Promise<{ orders_by_day: Record<string, { count: number; total: number }>; orders: number; shifts: number }>
+  rescueVerifyReceipts(token: string, receipts: Array<{ id: string; legacy_id: string; total: number; payment_status: string; paid_day: string | null }>): Promise<{ checked: number; missing: number; conflicting: number }>
   reportShift(token: string, shiftId: string): Promise<Record<string, unknown>>
   reportSales(token: string, from: string, to: string): Promise<Record<string, unknown>>
   subscribe(onChange: (e: { entity: string; id: string; op: string }) => void): () => void
@@ -40,10 +56,15 @@ export class ServerError extends Error {
 export const supabaseConfigured = (): boolean =>
   Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY)
 
+export function supabaseUrl(): string | undefined {
+  if (process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1' && typeof window !== 'undefined') return window.location.origin
+  return process.env.NEXT_PUBLIC_SUPABASE_URL
+}
+
 let client: SupabaseClient | null = null
 function sb(): SupabaseClient {
   if (!client) {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+    const url = supabaseUrl()
     const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
     if (!url || !key) throw new ServerError('Сервер не настроен (нет NEXT_PUBLIC_SUPABASE_URL)', false, 'not_configured')
     client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } })
@@ -72,9 +93,11 @@ export const supabaseApi: Api = {
   storeSnapshot: (snapshot) => rpc('rescue_store_snapshot', { p_snapshot: snapshot }),
   saveRescueReport: (token, sha256, report) => rpc('rescue_save_report', { p_token: token, p_sha256: sha256, p_report: report }),
   rescueVerify: (token) => rpc('rescue_verify', { p_token: token }),
+  rescueVerifyReceipts: (token, receipts) => rpc('rescue_verify_receipts', { p_token: token, p_receipts: receipts }),
   reportShift: (token, shiftId) => rpc('report_shift', { p_token: token, p_shift_id: shiftId }),
   reportSales: (token, from, to) => rpc('report_sales', { p_token: token, p_from: from, p_to: to }),
   subscribe(onChange) {
+    if (process.env.NEXT_PUBLIC_CHICKENFIT_LOCAL_PREVIEW === '1') return () => {}
     // Broadcast-сигнал без данных (только entity/id/op): по нему делаем pull через RPC.
     const ch = sb()
       .channel('cf-sync')

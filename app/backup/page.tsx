@@ -14,7 +14,7 @@ export default function BackupPage() {
       const db = getDb()
       const row = await captureAndStore(db, window.localStorage, await getDeviceId(db))
       const b = await buildBackup(db)
-      setInfo(`Снимков старой кассы: ${b.legacySnapshots.length}${row ? ` (ключей ${row.snapshot.keyCount}, ${Math.round(row.snapshot.sizeBytes / 1024)} КБ)` : ''}; заказов v2: ${b.v2.orders.length}; в очереди: ${b.v2.outbox.length}`)
+      setInfo(`Заказы ${b.v2.orders.length} · Смены ${b.v2.shifts.length} · Товары ${b.v2.menu?.length ?? 0} · В очереди ${b.v2.outbox.length} · Снимки старой кассы ${b.legacySnapshots.length}${row ? ` (${Math.round(row.snapshot.sizeBytes / 1024)} КБ)` : ''}`)
     })().catch((e) => setInfo(`Ошибка: ${e.message}`))
   }, [])
   return (

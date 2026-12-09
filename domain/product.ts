@@ -8,7 +8,7 @@
  *
  * Отдельно от типа:
  *  station   — куда уходит позиция: kitchen (кухонный тикет, KDS) или bar (напитки — без кухни);
- *  options   — модификаторы без доплаты: variants (выбор одного, напр. Микс/Крылья/Стрипсы), extras (флажки, напр. Острый).
+ *  options   — варианты без доплаты, варианты порции с доплатой и добавки без доплаты.
  *
  * В БД (миграция 0009) хранятся kind и options; у старых строк kind = null — тип выводится по признакам ниже,
  * поэтому prod v2 и старые данные продолжают работать без переразметки.
@@ -17,7 +17,8 @@ import { isKitchenItem } from './cart'
 
 export type ProductKind = 'portion' | 'weighted' | 'with_side' | 'side_mix'
 export type Station = 'kitchen' | 'bar'
-export type ProductOptions = { variants?: string[]; extras?: string[] }
+export type PricedVariant = { id: string; label: string; surcharge: number }
+export type ProductOptions = { variants?: string[]; extras?: string[]; pricedVariants?: PricedVariant[] }
 
 export const KIND_LABEL: Record<ProductKind, string> = {
   portion: 'Порция',
@@ -26,7 +27,7 @@ export const KIND_LABEL: Record<ProductKind, string> = {
   side_mix: 'Гарнир-микс',
 }
 export const KIND_HINT: Record<ProductKind, string> = {
-  portion: 'Добавляется одним нажатием',
+  portion: 'За штуку или порцию, с выбором размера при наличии',
   weighted: 'Цена за 1 кг; кассир вводит граммы или сумму',
   with_side: 'При добавлении выбирается гарнир или смесь',
   side_mix: 'Порция или полпорции, гарниры с долями',
@@ -42,6 +43,9 @@ const DEFAULT_OPTIONS: Record<string, ProductOptions> = {
 }
 
 export function kindOf(m: Row): ProductKind {
+  // Two formerly mixed sides now sell as fixed 100 g portions under the same catalog IDs.
+  if (m.id.startsWith('side-portion') && m.kind !== 'weighted' && m.unit !== 'kg'
+      && /\s\d{2,4}\s*г(?:р\.?)?$/iu.test(m.nameRu) && !/гарнир|микс/iu.test(m.nameRu)) return 'portion'
   if (m.kind) return m.kind
   if (m.unit === 'kg' || /(^|\s)кг$/i.test(m.nameRu)) return 'weighted'
   if (m.id.startsWith('side-portion')) return 'side_mix'
@@ -51,9 +55,17 @@ export function kindOf(m: Row): ProductKind {
 export const stationOf = (m: Row): Station => (isKitchenItem({ id: m.id, name: m.nameRu, category: m.categoryId ?? undefined, isKitchen: m.isKitchen ?? undefined }) ? 'kitchen' : 'bar')
 export const optionsOf = (m: Row): ProductOptions => {
   const o = m.options ?? DEFAULT_OPTIONS[m.id] ?? {}
-  return { variants: (o.variants ?? []).filter(Boolean), extras: (o.extras ?? []).filter(Boolean) }
+  return {
+    variants: (o.variants ?? []).filter(Boolean),
+    extras: (o.extras ?? []).filter(Boolean),
+    ...(o.pricedVariants?.length && kindOf(m) === 'portion' ? { pricedVariants: o.pricedVariants } : {}),
+  }
 }
-export const hasOptions = (m: Row) => { const o = optionsOf(m); return (o.variants?.length ?? 0) > 0 || (o.extras?.length ?? 0) > 0 }
+export const hasOptions = (m: Row) => {
+  const o = optionsOf(m)
+  return Boolean(o.variants?.length || o.extras?.length || o.pricedVariants?.length)
+}
+export const pricedVariantPrice = (base: number, option: Pick<PricedVariant, 'surcharge'>) => base + option.surcharge
 /** Цена за кг для весового товара: price_per_kg, иначе price (у «Chicken кг» цена задана за 1 кг). */
 export const pricePerKgOf = (m: Row) => m.pricePerKg ?? m.price
 

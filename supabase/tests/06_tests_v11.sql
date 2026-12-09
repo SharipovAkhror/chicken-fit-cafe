@@ -163,7 +163,8 @@ begin
   perform public.pos_apply_mutation(tc, gen_random_uuid(), 'order.upsert', base || jsonb_build_object('items',it2,'subtotal',15000,'total',15000,'status','completed',
     'paymentStatus','paid','paymentMethod','cash','paidAt',now(),'cashReceived',15000));
   -- после закрытия смены возобновить нельзя
-  perform public.pos_apply_mutation(ta, gen_random_uuid(), 'shift.upsert', jsonb_build_object('id', sh, 'status', 'closed', 'closedAt', now(), 'countedCash', 15000));
+  perform public.pos_apply_mutation(ta, gen_random_uuid(), 'shift.upsert',
+    jsonb_build_object('id', sh, 'status', 'closed', 'closedAt', now() + interval '1 second', 'countedCash', 15000));
   r := public.pos_reopen_order(ta, o4, 'Поздно');
   if r->>'error' is distinct from 'shift_closed' then raise exception 'FAIL: reopen after shift close %', r; end if;
 end $$;

@@ -4,6 +4,7 @@
 import { roundUZS } from './money'
 
 export type GarnishIngredient = { ingredient: string; percent: number; grams?: number }
+export type WeightEntry = 'manual' | 'amount' | 'preset'
 
 export type CartItem = {
   /** id позиции меню или уникальный id микса */
@@ -16,8 +17,12 @@ export type CartItem = {
   category?: string
   isKitchen?: boolean
   notes?: string
+  /** Идентификатор ценового варианта из каталога на момент продажи. */
+  pricedVariantId?: string
   garnishMix?: GarnishIngredient[]
   weightKg?: number
+  weightEntry?: WeightEntry
+  weightEdited?: boolean
   /** цена за кг в этой позиции (может быть изменена кассиром) */
   pricePerKg?: number
   /** цена за кг по меню — для расчёта originalPrice весовой позиции */
@@ -50,7 +55,9 @@ export function addItem(cart: CartItem[], item: Omit<CartItem, 'qty' | 'original
   const addQty = item.qty && item.qty > 0 ? clampQty(item.qty) : 1
   // позиции с индивидуальными параметрами (микс, вес, комментарий) не склеиваем
   const mergeable = !item.garnishMix && !item.weightKg && !item.notes
-  const idx = mergeable ? cart.findIndex((c) => c.id === item.id && !c.garnishMix && !c.weightKg && !c.notes) : -1
+  const idx = mergeable ? cart.findIndex((c) => c.id === item.id && !c.garnishMix && !c.weightKg && !c.notes
+    && c.pricedVariantId === item.pricedVariantId
+    && (!c.pricedVariantId || (c.price === item.price && c.originalPrice === (item.originalPrice ?? item.price)))) : -1
   if (idx >= 0) return cart.map((c, i) => (i === idx ? { ...c, qty: clampQty(c.qty + addQty) } : c))
   return [
     ...cart,
@@ -122,7 +129,8 @@ export function mergeCarts(into: CartItem[], from: CartItem[]): CartItem[] {
   const out = into.map((c) => ({ ...c }))
   const simple = (c: CartItem) => !c.garnishMix && !c.weightKg && !c.notes
   for (const it of from) {
-    const idx = simple(it) ? out.findIndex((c) => simple(c) && c.id === it.id && c.price === it.price && c.originalPrice === it.originalPrice) : -1
+    const idx = simple(it) ? out.findIndex((c) => simple(c) && c.id === it.id && c.price === it.price
+      && c.originalPrice === it.originalPrice && c.pricedVariantId === it.pricedVariantId) : -1
     if (idx >= 0) out[idx] = { ...out[idx], qty: out[idx].qty + it.qty }
     else out.push({ ...it })
   }

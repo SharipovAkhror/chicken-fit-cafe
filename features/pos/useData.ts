@@ -4,9 +4,10 @@ import menuJson from '@/content/menu.json'
 import { useRuntime } from '@/features/app/runtime'
 import { isKitchenItem } from '@/domain/cart'
 import type { CategoryRow, MenuItemRow, TableRow } from '@/data/local-db'
-import type { Order, Shift } from '@/domain/order'
+import { isActive, type Order, type Shift } from '@/domain/order'
+import type { ProductOptions } from '@/domain/product'
 
-type MJ = { categories: Array<{ id: string; title: { ru: string }; items: Array<{ id: string; name: { ru: string }; price: number; available?: boolean; image?: string; weight?: number }> }> }
+type MJ = { categories: Array<{ id: string; title: { ru: string }; items: Array<{ id: string; name: { ru: string }; price: number; available?: boolean; image?: string; weight?: number; options?: ProductOptions }> }> }
 
 const FALLBACK_TABLES: TableRow[] = Array.from({ length: 8 }, (_, i) => ({
   id: String(i + 1), label: `Стол ${i + 1}`, zone: i < 6 ? '1 этаж' : 'Антресоль', seats: 4, sortOrder: i + 1,
@@ -19,7 +20,7 @@ function fallbackMenu(): { items: MenuItemRow[]; categories: CategoryRow[] } {
     categories: m.categories.map((c, i) => ({ id: c.id, titleRu: c.title.ru, sortOrder: i, isActive: true })),
     items: m.categories.flatMap((c) => c.items.map((it) => ({
       id: it.id, categoryId: c.id, nameRu: it.name.ru, price: it.price, available: it.available !== false, isDeleted: false,
-      isKitchen: isKitchenItem({ id: it.id, name: it.name.ru, category: c.id }), unit: 'portion', sortOrder: ++sort, needsReview: false, imageUrl: it.image ?? null, weight: it.weight ?? null,
+      isKitchen: isKitchenItem({ id: it.id, name: it.name.ru, category: c.id }), unit: 'portion', sortOrder: ++sort, needsReview: false, imageUrl: it.image ?? null, weight: it.weight ?? null, options: it.options ?? null,
     }))),
   }
 }
@@ -46,22 +47,24 @@ export function useTables(): TableRow[] {
   return t && t.length ? [...t].sort((a, b) => a.sortOrder - b.sortOrder) : FALLBACK_TABLES
 }
 
-export function useActiveOrders(): Order[] | undefined {
+export function useActiveOrders(enabled = true): Order[] | undefined {
   const { db } = useRuntime()
   return useLiveQuery(async () => {
-    const since = new Date(Date.now() - 3 * 86400_000).toISOString()
-    const recent = await db.orders.where('createdAt').above(since).toArray()
-    const unpaid = await db.orders.filter((o) => o.paymentStatus === 'unpaid' && o.status !== 'cancelled').toArray()
-    const map = new Map([...recent, ...unpaid].map((o) => [o.id, o]))
+    if (!enabled) return []
+    const horizon = Date.now() - 3 * 86400_000
+    const recent = await db.orders.where('createdAt').above(new Date(horizon).toISOString()).toArray()
+    const carried = await db.orders.filter((o) => isActive(o) ||
+      (o.paymentStatus === 'paid' && !!o.paidAt && Date.parse(o.paidAt) > horizon)).toArray()
+    const map = new Map([...recent, ...carried].map((o) => [o.id, o]))
     return [...map.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-  }, [db])
+  }, [db, enabled])
 }
 
 export function useOpenShift(): Shift | null | undefined {
   const { db } = useRuntime()
   return useLiveQuery(async () => {
     const open = await db.shifts.where('status').equals('open').toArray()
-    open.sort((a, b) => b.openedAt.localeCompare(a.openedAt))
+  open.sort((a, b) => Date.parse(b.openedAt) - Date.parse(a.openedAt))
     return open.find((s) => s.source !== 'legacy_rescue') ?? open[0] ?? null
   }, [db])
 }

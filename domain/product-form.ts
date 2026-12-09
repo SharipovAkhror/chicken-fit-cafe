@@ -3,12 +3,12 @@
  * название 2–80 символов (лишние пробелы убираются), цена 1…50 млн сум, категория обязательна, нет дубля названия
  * в категории (без учёта регистра), варианты/добавки — до 8 штук по 40 символов, ссылка на фото — https:// или /.
  */
-import type { ProductKind } from './product'
+import { pricedVariantPrice, type PricedVariant, type ProductKind } from './product'
 
 export const PRICE_MAX = 50_000_000
 export const NAME_MAX = 80
 
-export type ProductDraft = { id?: string; name: string; categoryId: string; newCategory?: string; price: number; kind: ProductKind; weight?: number | null; variants?: string[]; extras?: string[]; imageUrl?: string | null }
+export type ProductDraft = { id?: string; name: string; categoryId: string; newCategory?: string; price: number; kind: ProductKind; weight?: number | null; variants?: string[]; extras?: string[]; pricedVariants?: PricedVariant[]; imageUrl?: string | null }
 export type ExistingItem = { id: string; nameRu: string; categoryId: string | null; isDeleted?: boolean }
 export type ProductErrors = Partial<Record<'name' | 'category' | 'price' | 'weight' | 'options' | 'image', string>>
 
@@ -27,6 +27,17 @@ export function validateProduct(d: ProductDraft, existing: ExistingItem[]): Prod
   if (d.weight != null && (d.weight < 0 || d.weight > 100_000)) e.weight = 'Выход — от 0 до 100 000 г'
   const opts = [...(d.variants ?? []), ...(d.extras ?? [])]
   if ((d.variants?.length ?? 0) > 8 || (d.extras?.length ?? 0) > 8 || opts.some((o) => o.length > 40)) e.options = 'До 8 вариантов, каждый до 40 символов'
+  const priced = d.pricedVariants ?? []
+  if (priced.length) {
+    const labels = new Set(priced.map((option) => normalizeName(option.label).toLowerCase()))
+    if (d.kind !== 'portion' || d.variants?.length) e.options = 'Варианты с доплатой доступны для порции. Уберите обычные варианты.'
+    else if (priced.length > 8 || labels.size !== priced.length || new Set(priced.map((option) => option.id)).size !== priced.length
+      || priced.some((option) => !/^[a-z0-9-]{1,64}$/.test(option.id) || !normalizeName(option.label) || normalizeName(option.label).length > 40)) {
+      e.options = 'Введите от 1 до 8 вариантов с разными названиями до 40 символов'
+    } else if (priced.some((option) => !Number.isSafeInteger(option.surcharge) || option.surcharge < 0 || pricedVariantPrice(d.price, option) > PRICE_MAX)) {
+      e.options = 'Доплата должна быть целым числом. Цена варианта — до 50 млн сум.'
+    } else if (!priced.some((option) => option.surcharge === 0)) e.options = 'Оставьте один вариант с базовой ценой и нулевой доплатой'
+  }
   const img = d.imageUrl?.trim()
   if (img && !/^(https:\/\/|\/)/.test(img)) e.image = 'Ссылка должна начинаться с https:// или /'
   if (!e.name && d.categoryId !== '__new' && cat) {

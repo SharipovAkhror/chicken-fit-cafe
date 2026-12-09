@@ -1,0 +1,29 @@
+{
+  "rates": {
+    "beansUzsPerKg": 350000,
+    "milkUzsPerLiter": null,
+    "waterUzsPerLiter": null,
+    "iceUzsPerKg": null,
+    "electricityUzsPerKwh": null
+  },
+  "shift": {
+    "cupsPrepared": null,
+    "energyKwh": null,
+    "rinseWaterLiters": null,
+    "cleaningUzs": null
+  },
+  "recipes": [
+    {
+      "productId": "coffee-americano",
+      "size": "M",
+      "version": null,
+      "machineProgram": null,
+      "priceUzs": 15000,
+      "beansGrams": null,
+      "milkMl": 0,
+      "waterMl": null,
+      "iceGrams": 0,
+      "packagingUzs": null
+    }
+  ]
+}

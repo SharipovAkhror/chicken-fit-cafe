@@ -23,6 +23,7 @@ export type ParseReport = {
   shifts: number
   menuItems: number
   menuDeleted: number
+  menuOnlyInOutbox?: number
   draftsImported: number
   draftsLinked: Array<{ key: string; activeOrderId: string; items: number }>
   dateFrom: string | null
@@ -39,6 +40,7 @@ export type ParsedLegacy = {
   orders: LegacyOrderPayload[]
   shifts: LegacyShiftPayload[]
   menu: LegacyMenuPayload[]
+  deviceMenuIds: Set<string>
   report: ParseReport
 }
 
@@ -60,6 +62,30 @@ const num = (v: Json): number | null => (typeof v === 'number' && Number.isFinit
 const int = (v: Json): number | null => { const n = num(v); return n === null ? null : Math.round(n) }
 const str = (v: Json): string | null => (typeof v === 'string' && v.length > 0 ? v : null)
 const loc = (v: Json, lang: 'ru' | 'uz' | 'en'): string | null => (typeof v === 'string' ? (lang === 'ru' ? v : null) : v && typeof v === 'object' ? str(v[lang]) : null)
+
+function legacyTimestamp(value: Json): { at: string; receiptTime: boolean } | null {
+  const raw = str(value)?.trim()
+  if (!raw) return null
+  const receipt = /^(\d{2})\.(\d{2})\.(\d{4}) (\d{2}:\d{2}:\d{2})$/.exec(raw)
+  const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)(Z|[+-]\d{2}:?\d{2})?)?$/i.exec(raw)
+  if (!receipt && !iso) return null
+  const date = receipt ? `${receipt[3]}-${receipt[2]}-${receipt[1]}` : iso![1]
+  if (date.startsWith('0000-')) return null
+  const time = (receipt?.[4] ?? iso?.[2] ?? '00:00:00').replace(/(\.\d{3})\d+$/, '$1')
+  const wallTime = `${date}T${time.length === 5 ? time + ':00' : time}`
+  const seconds = wallTime.slice(0, 19)
+  const calendar = new Date(seconds + 'Z')
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 19) !== seconds) return null
+  // The till recorded local wall time when the source did not include an offset.
+  const offset = iso?.[3]
+  if (offset && offset.toUpperCase() !== 'Z') {
+    const hours = Number(offset.slice(1, 3))
+    const minutes = Number(offset.slice(-2))
+    if (hours > 14 || minutes > 59 || (hours === 14 && minutes !== 0)) return null
+  }
+  const at = wallTime + (offset ?? '+05:00')
+  return Number.isFinite(Date.parse(at)) ? { at, receiptTime: !offset } : null
+}
 
 export async function legacyShiftUuid(legacyId: string): Promise<string> {
   return isUuid(legacyId) ? legacyId : uuidv5(`cf:shift:${legacyId}`)
@@ -107,15 +133,17 @@ export async function parseLegacy(
   if (current && typeof current === 'object' && current.id && !shiftList.some((s) => s?.id === current.id)) shiftList.push(current)
   const shiftById = new Map<string, LegacyShiftPayload>()
   for (const s of shiftList) {
-    if (!s || typeof s !== 'object' || !str(s.id) || !str(s.openedAt)) continue
+    if (!s || typeof s !== 'object' || !str(s.id)) continue
+    const opened = legacyTimestamp(s.openedAt)
+    if (!opened) continue
     const legacyId = String(s.id)
     shiftById.set(legacyId, {
       id: await legacyShiftUuid(legacyId),
       legacyId,
       number: num(s.shiftNumber) ?? undefined,
       cashierName: str(s.cashierName) ?? 'неизвестен',
-      openedAt: s.openedAt,
-      closedAt: str(s.closedAt),
+      openedAt: opened.at,
+      closedAt: legacyTimestamp(s.closedAt)?.at ?? null,
       initialCash: roundUZS(num(s.initialCash) ?? 0),
       countedCash: int(s.finalCash),
       status: s.status === 'open' && !s.closedAt ? 'open' : 'closed',
@@ -149,8 +177,10 @@ export async function parseLegacy(
   for (const [legacyId, { o, fromOutbox }] of byLegacyId) {
     const dq: string[] = []
     if (fromOutbox) { flag(dq, 'outbox_snapshot'); ordersOnlyInOutbox++ }
-    const createdAt = str(o.createdAt) ?? now.toISOString()
-    if (!str(o.createdAt)) flag(dq, 'created_at_unknown')
+    const sourceCreated = legacyTimestamp(o.createdAt)
+    const paymentDate = legacyTimestamp(o.paidAt) ?? legacyTimestamp(o.completedAt)
+    const createdAt = sourceCreated?.at ?? paymentDate?.at ?? now.toISOString()
+    if (!sourceCreated) flag(dq, 'created_at_unknown')
     const items = normalizeItems(o.items)
     const linesSum = items.reduce((s, i) => s + roundUZS(i.price * i.qty), 0)
     const total = roundUZS(num(o.total) ?? linesSum)
@@ -170,6 +200,11 @@ export async function parseLegacy(
     else if (o.isPaid === false) paymentStatus = 'unpaid'
     else if (legacyStatus === 'cancelled') paymentStatus = 'unpaid'
     else { paymentStatus = 'paid'; flag(dq, 'payment_inferred') }
+    const paidAt = paymentStatus === 'paid' ? (paymentDate?.at ?? sourceCreated?.at ?? null) : null
+    if (paymentStatus === 'paid' && !paymentDate) {
+      flag(dq, paidAt ? 'payment_date_inferred' : 'payment_date_unknown')
+    }
+    if (paymentStatus === 'paid' && paymentDate?.receiptTime) flag(dq, 'payment_timezone_inferred')
     // неоплаченный старый заказ (>12ч) — висящий стол из старой версии
     if (paymentStatus === 'unpaid' && status !== 'cancelled' && ageH > 12) flag(dq, 'unpaid_stale')
 
@@ -195,7 +230,7 @@ export async function parseLegacy(
       status,
       paymentStatus,
       paymentMethod: o.paymentMethod === 'cash' || o.paymentMethod === 'click_payme' ? o.paymentMethod : paymentStatus === 'paid' ? 'cash' : null,
-      paidAt: paymentStatus === 'paid' ? (str(o.paidAt) ?? str(o.completedAt) ?? createdAt) : null,
+      paidAt,
       cashReceived: int(o.cashReceived),
       changeAmount: int(o.changeAmount),
       shiftId: shift?.id ?? null,
@@ -209,7 +244,7 @@ export async function parseLegacy(
 
     const day = shift ? businessDate(shift.openedAt) : businessDate(createdAt)
     byDay[day] = { count: (byDay[day]?.count ?? 0) + 1, total: (byDay[day]?.total ?? 0) + total }
-    if (paymentStatus === 'paid' && status !== 'cancelled') revenueByDay[day] = (revenueByDay[day] ?? 0) + total
+    if (paidAt && status !== 'cancelled') revenueByDay[day] = (revenueByDay[day] ?? 0) + total
   }
   orders.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 
@@ -248,8 +283,8 @@ export async function parseLegacy(
   const overrides = safeParse<Record<string, Json>>(keys, LEGACY_KEYS.menuOverrides, {}, errors)
   const custom = safeParse<Json[]>(keys, LEGACY_KEYS.customItems, [], errors)
   const deleted = safeParse<string[]>(keys, LEGACY_KEYS.deletedItems, [], errors)
-  // очередь меню v1 не импортируем (правки уже отражены в overrides), но проверяем целостность
-  safeParse<Json>(keys, LEGACY_KEYS.outboxMenu, null, errors)
+  const menuQueue = safeParse<Json[]>(keys, LEGACY_KEYS.outboxMenu, [], errors)
+  const deviceMenuIds = new Set(Object.keys(overrides))
   const deletedSet = new Set(Array.isArray(deleted) ? deleted.map(String) : [])
   const menu: LegacyMenuPayload[] = []
   const toPayload = (it: Record<string, Json>, categoryId: string | null, sort: number): LegacyMenuPayload => ({
@@ -291,6 +326,7 @@ export async function parseLegacy(
       if (deletedSet.has(p.id)) p.isDeleted = true
       menu.push(p)
       seen.add(p.id)
+      deviceMenuIds.add(p.id)
     }
   }
   // overrides для позиций, которых нет в menu.json (например, созданных из БД) — применяем частично
@@ -307,12 +343,34 @@ export async function parseLegacy(
     }
   }
   for (const id of deletedSet) if (!seen.has(id)) menu.push({ id, isDeleted: true })
+  let menuOnlyInOutbox = 0
+  // v1 записывал в очередь полные snake_case строки новых товаров.
+  // Частичный запрос о цене или наличии не содержит достаточных данных для восстановления.
+  if (Array.isArray(menuQueue)) {
+    const indexById = new Map(menu.map((m, index) => [m.id, index]))
+    for (const entry of menuQueue) {
+      const id = str(entry?.id)
+      const item = entry?.payload
+      const name = str(item?.name_ru)
+      const category = str(item?.category_id)
+      if (!id || entry.type !== 'upsert' || item?.id !== id || !name || !category || num(item.price) === null
+        || deviceMenuIds.has(id) || deletedSet.has(id)) continue
+      const index = indexById.get(id)
+      const recovered = toPayload({ id, name, price: item.price, description: item.description_ru, image: item.image_url,
+        available: item.available, weight: item.weight, kcal: item.kcal }, category, index === undefined ? ++sort : menu[index].sortOrder)
+      if (index === undefined) menu.push(recovered)
+      else menu[index] = recovered
+      deviceMenuIds.add(id)
+      menuOnlyInOutbox++
+    }
+  }
 
   const days = Object.keys(byDay).sort()
   return {
     orders,
     shifts: [...shiftById.values()],
     menu,
+    deviceMenuIds,
     report: {
       ordersTotal: orders.length,
       ordersFromMainKey: main.length,
@@ -321,6 +379,7 @@ export async function parseLegacy(
       shifts: shiftById.size,
       menuItems: menu.filter((m) => !m.isDeleted).length,
       menuDeleted: menu.filter((m) => m.isDeleted).length,
+      menuOnlyInOutbox,
       draftsImported,
       draftsLinked,
       dateFrom: days[0] ?? null,

@@ -22,7 +22,7 @@ describe('чек v1', () => {
   it('гостевой чек: шапка, время по Самарканду, агрегация одинаковых позиций, вес, оплата и сдача', () => {
     const h = html('guest')
     expect(h).toContain('guest-receipt-print')
-    expect(h).toContain('КАССОВЫЙ ЧЕК ПРОДАЖИ')
+    expect(h).toContain('ЧЕК CHICKENFIT (НЕФИСКАЛЬНЫЙ)')
     expect(h).toContain('В ЗАЛЕ (СТОЛ №3)')
     expect(h).toContain('ВРЕМЯ: 15:05:53')
     expect(h).toContain('СМЕНА: №2')
@@ -32,7 +32,18 @@ describe('чек v1', () => {
     expect(h).not.toContain('<svg')
   })
   it('пречек помечен как предварительный счёт', () => {
-    expect(html('precheck')).toContain('ПРЕДВАРИТЕЛЬНЫЙ СЧЁТ (ПРЕЧЕК)')
+    const h = html('precheck')
+    expect(h).toContain('ПРЕДВАРИТЕЛЬНЫЙ СЧЁТ (ПРЕЧЕК)')
+    expect(h).not.toContain('НАЛИЧНЫЕ')
+    expect(h).not.toContain('СДАЧА ГОСТЮ')
+  })
+  it.each([undefined, 'invalid', '2026-10-04T10:05:53Z'])('не печатает неподтверждённые реквизиты оплаты (%s)', (paidAt) => {
+    const historical = { ...order, paidAt, cashierName: undefined, dataQuality: [
+      'payment_method_inferred', ...(paidAt === order.paidAt ? ['payment_date_inferred'] : []),
+    ] }
+    const h = renderToStaticMarkup(createElement(OrderSlipV1, { mode: 'guest', order: historical, paper: '58mm' }))
+    for (const label of ['ДАТА', 'ВРЕМЯ', 'СМЕНА', 'КАССИР']) expect(h).toContain(`${label}: —`)
+    expect(h).not.toContain('НАЛИЧНЫЕ')
   })
   it('бегунок: только кухонные позиции, без цен', () => {
     const h = html('kitchen')

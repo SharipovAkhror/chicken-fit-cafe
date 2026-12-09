@@ -9,6 +9,6 @@ const config = [
       '@next/next/no-img-element': 'off',
     },
   },
-  { ignores: ['.next/**', 'node_modules/**', 'supabase/**', 'next-env.d.ts'] },
+  { ignores: ['.next/**', '.next-preview/**', '.next-preview-isolated/**', '.next-preview-demo-sales/**', 'node_modules/**', 'supabase/**', 'next-env.d.ts'] },
 ]
 export default config

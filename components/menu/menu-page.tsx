@@ -20,6 +20,7 @@ import {
 } from '@/lib/i18n'
 import { getMenu, getLiveMenu, t, type Menu } from '@/lib/menu'
 import { useTheme } from '@/lib/theme'
+import { pricedVariantPrice } from '@/domain/product'
 
 const EAGER_IMAGES = 6
 
@@ -41,16 +42,19 @@ export function MenuPage({ locale }: { locale: Locale }) {
     id: category.id,
     title: t(category.title, locale),
     items: category.items.map((item): ViewItem => {
+      const variants = item.options?.pricedVariants ?? []
+      const baseVariant = variants.find((variant) => variant.surcharge === 0)
       const meta = [
         item.weight ? `${item.weight} ${ui.gram}` : null,
         item.kcal ? `${item.kcal} ${ui.kcal}` : null,
+        variants.length ? variants.map((variant) => `${variant.label} ${formatPrice(pricedVariantPrice(item.price, variant), locale)}`).join(' / ') : null,
       ]
         .filter(Boolean)
         .join(' · ')
 
       return {
         id: item.id,
-        name: t(item.name, locale),
+        name: baseVariant ? `${t(item.name, locale)} (${baseVariant.label})` : t(item.name, locale),
         description: t(item.description, locale),
         price: formatPrice(item.price, locale) + (item.unit === 'kg' ? (locale === 'ru' ? ' / кг' : ' / kg') : ''),
         rawPrice: item.price,

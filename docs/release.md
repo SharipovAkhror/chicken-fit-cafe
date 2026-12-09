@@ -4,7 +4,8 @@
 | | Откуда | База |
 |---|---|---|
 | Прод | push в `main` → Vercel Git integration → https://chicken-fit-cafe.vercel.app | прод Supabase (env Production) |
-| Preview | любая другая ветка/PR → URL `*-akhrors-projects-fc8c3afa.vercel.app` (за Vercel Authentication) | нет env → «Только локально» (#13) |
+| Preview | ветка или PR → URL Vercel Preview | сборка Git Preview отключает переменные клиентского Supabase |
+| Стенд для смены | [Защищённый просмотр](review-preview.md) конкретного SHA | отдельная PostgreSQL с фикстурами |
 | Локально | `npm run dev` | что в `.env.local` (осторожно: прод) |
 
 Переменные — [`setup.md`](setup.md#переменные-окружения-и-секреты). Список деплоев: Vercel → проект `chicken-fit-cafe` → Deployments,
@@ -12,28 +13,25 @@
 `gh api "repos/SharipovAkhror/chicken-fit-cafe/deployments?environment=Production" --jq '.[]|[.sha[0:7],.created_at]|@tsv'`.
 
 ## Релиз
-1. Ветка от `main` → push → PR (шаблон с `Closes #N`) → CI зелёный: `check`, `migrations`, `e2e`.
-2. Новые миграции — в Supabase **до** мержа ([`migrations.md`](migrations.md#применение-в-прод-supabase-ikvontqurgzopdmsdmla)).
-3. Согласие владельца → merge PR или `git checkout main && git merge --ff-only <ветка> && git push origin main`.
+1. В [PR #35](https://github.com/SharipovAkhror/chicken-fit-cafe/pull/35) зафиксируйте проверенный SHA `product/next`. Дождитесь успешных проверок сборки, миграций, браузерных тестов и сценариев на PostgreSQL. Запишите результат [очной приёмки](field-acceptance.md).
+   Выполните `npm run check:access -- --production` перед работой с рабочим окружением. Проверьте восстановление свежей копии базы в отдельном окружении. [Резервное копирование и восстановление](operations.md#восстановление-из-json-бэкапа)
+2. Получите согласие владельца на выпуск перед изменением рабочей базы. Сверьте миграции на восстановленной копии и запишите текущий рабочий деплой как цель отката. Примените новые миграции в Supabase **до** мержа. [Порядок миграций](migrations.md#применение-в-прод-supabase-ikvontqurgzopdmsdmla)
+3. После успешной проверки миграций выполните merge PR или `git checkout main && git merge --ff-only <ветка> && git push origin main`.
 4. Vercel собирает прод (~1 мин); дождаться `READY` (дашборд или `vercel ls … --prod`).
 5. Проверка:
    ```bash
-   for p in api/keepalive pos kds backup ""; do curl -s -o /dev/null -w "%{http_code} /$p\n" https://chicken-fit-cafe.vercel.app/$p; done  # все 200
-   curl -s https://chicken-fit-cafe.vercel.app/api/keepalive          # {"status":"ok",…}
+   for p in pos kds backup ""; do curl -s -o /dev/null -w "%{http_code} /$p\n" https://chicken-fit-cafe.vercel.app/$p; done  # все 200
    BASE=https://chicken-fit-cafe.vercel.app SHARE=https://chicken-fit-cafe.vercel.app/ ADMIN_PIN=… node tests/e2e/real-supabase-readonly.mjs
    ```
    Записать id нового прод-деплоя в журнал ниже.
-6. На кассе перезагрузить вкладку (сервис-воркера нет; старая вкладка работает на старом коде до перезагрузки).
+6. На кассе при рабочей связи перезагрузить вкладку. Проверить синхронизацию и повторный запуск без сети на контрольном терминале с действующей сессией. [Приёмка при сбоях](resilience.md)
 
 ## Откат
 - **Код:** Vercel → Deployments → нужный прод-деплой → ⋯ → **Instant Rollback** (без пересборки), или
   `vercel rollback <dpl_id или URL> --scope akhrors-projects-fc8c3afa`. После отката Vercel перестаёт автоматически
   выводить новые пуши в `main` на прод-домен — вернуть: «Undo Rollback» в дашборде или `vercel promote <dpl_id> --scope …`.
-- **Текущая цель отката:** при проблемах с v3 — `dpl_AZKD6asHkNdKfPLC86XczNPEqxyk` (`49161e0`, код = `ceac3c6`, v2.3 + fix оплаты/печати;
-  равноценен `dpl_H2dsGiR13Mym5giz8xh1owHFz5bi`). Старый код совместим со схемой 0011–0014 — миграции при откате не трогать.
-  Глубже — `dpl_BrqYthiJSCDCiYwdgECR7sdL9JJZ` (v2.0, `74ab3bb`). Если плох только последний деплой — предыдущая строка журнала.
-  Деплои только с документацией равноценны по коду. Без доступа к Vercel (CLI/дашборд) откат кода — `git revert -m 1 <merge> && git push origin main`.
-- **БД:** миграции аддитивные — откат кода их не требует; данные новой версии остаются и читаются старой.
+- **Цель отката:** перед выкладкой снимите ID и SHA деплоя, обслуживающего рабочий домен. Сверка 9 декабря дала `dpl_ABvgcox6vobA4goGvVYjiDurjUd2` (`1b1ae83`, Ready). Перепроверьте его перед использованием. Без доступа к Vercel откат кода проходит отдельным согласованным revert PR.
+- **БД:** автоматический откат Vercel меняет только приложение. Перед выпуском прогоните старый клиент на тестовой базе после миграций. В частности, старый клиент должен корректно обработать отказ новой строки кофе без размера, а команда должна заранее определить, как временно снять новый кофе с продажи при откате. Ручное изменение схемы или данных согласуется отдельно.
 - **Данные устройства:** IndexedDB `cf2` и ключи v1 в localStorage не удаляются; `/backup` даёт JSON-копию.
 
 ## Журнал прод-деплоев

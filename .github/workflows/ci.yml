@@ -1,17 +1,23 @@
 name: CI
 on:
   push:
-    branches: [main, 'ux/**', 'feat/**', 'fix/**']
+    branches: [main, 'product/**', 'brand/**', 'ux/**', 'feat/**', 'fix/**', 'erp/**']
   pull_request:
+concurrency:
+  group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
 jobs:
   check:
     name: lint · types · unit · build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
+      - run: npm run check:handoff
+      - run: npm run verify:work
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
@@ -25,20 +31,13 @@ jobs:
         env: { POSTGRES_PASSWORD: postgres }
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 5s --health-retries 10
-    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres, PGDATABASE: cf_test }
+    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres, PGDATABASE: cf_migration_test }
     steps:
       - uses: actions/checkout@v4
-      - name: Apply migrations twice + SQL tests
-        run: |
-          createdb cf_test
-          run() { psql -q -v ON_ERROR_STOP=1 -f "$1"; }
-          run supabase/tests/00_local_supabase_stub.sql
-          run supabase/tests/01_prod_state_fixture.sql
-          for f in supabase/migrations/*.sql; do run "$f"; done
-          for f in supabase/migrations/*.sql; do run "$f"; done
-          for f in supabase/tests/0[2-9]_*.sql; do run "$f"; done
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
+      - name: Apply migrations twice + SQL tests
+        run: npm run test:migrations
       - run: npm ci
       - name: Legacy import integration test
         run: npm run test:pg
@@ -55,6 +54,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm }
       - run: npm ci
+      - run: npx playwright install --with-deps chromium
       - run: npm run build
       - name: Smoke
         run: |
@@ -62,6 +62,60 @@ jobs:
           (npx next start -p 3100 > /tmp/next.log 2>&1 &)
           for i in $(seq 1 30); do curl -sf http://localhost:3100/pos > /dev/null && break; sleep 1; done
           npm run test:e2e
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: test-cashier-screenshots, path: /tmp/shots, retention-days: 30 }
+  e2e-postgres:
+    name: e2e delivery and till (Postgres 17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      CHICKENFIT_PREVIEW_PG_PORT: '5432'
+      CHICKENFIT_PREVIEW_PG_PASSWORD: postgres
+      BASE: http://127.0.0.1:3110
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Verify delivery and register against isolated PostgreSQL
+        run: |
+          npm run preview:local -- --isolated > "$RUNNER_TEMP/chicken-fit-preview.log" 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -sf "$BASE/pos" > /dev/null; then
+              npm run check:access -- --isolated
+              npm run test:e2e:postgres
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/chicken-fit-preview.log"
+          exit 1
+      - name: Compare demo sales in PostgreSQL, the browser, and CSV
+        run: |
+          npm run preview:local -- --demo-sales > "$RUNNER_TEMP/chicken-fit-sales-demo.log" 2>&1 &
+          preview_pid=$!
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:3159/pos > /dev/null; then
+              node tests/e2e/demo-sales.mjs
+              exit 0
+            fi
+            if ! kill -0 "$preview_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/chicken-fit-sales-demo.log"
+          exit 1
       - if: failure()
         uses: actions/upload-artifact@v4
-        with: { name: e2e-shots, path: /tmp/shots, retention-days: 7 }
+        with:
+          name: postgres-preview-log
+          path: |
+            ${{ runner.temp }}/chicken-fit-preview.log
+            ${{ runner.temp }}/chicken-fit-sales-demo.log

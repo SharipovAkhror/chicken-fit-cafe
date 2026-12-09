@@ -20,7 +20,7 @@ export const isSale = (o: Order): boolean => o.paymentStatus === 'paid' && o.sta
 
 export type TopItem = { id: string; name: string; qty: number; revenue: number }
 export type Sales = {
-  revenue: number; orders: number; avg: number; cash: number; card: number
+  revenue: number; orders: number; avg: number; cash: number; card: number; unspecified: number
   byType: { dine_in: number; takeaway: number; delivery: number }
   /** выручка по часам 0…23 */
   byHour: number[]
@@ -31,13 +31,14 @@ export type Sales = {
 const topName = (name: string, weightKg?: number) => baseName({ name, weightKg }).split(':')[0].trim()
 
 export function salesOf(orders: Order[], topN = 5): Sales {
-  const s: Sales = { revenue: 0, orders: 0, avg: 0, cash: 0, card: 0, byType: { dine_in: 0, takeaway: 0, delivery: 0 }, byHour: Array(24).fill(0), top: [] }
+  const s: Sales = { revenue: 0, orders: 0, avg: 0, cash: 0, card: 0, unspecified: 0, byType: { dine_in: 0, takeaway: 0, delivery: 0 }, byHour: Array(24).fill(0), top: [] }
   const top = new Map<string, TopItem>()
   for (const o of orders) {
     s.revenue += o.total
     s.orders++
     if (o.paymentMethod === 'click_payme') s.card += o.total
-    else s.cash += o.total
+    else if (o.paymentMethod === 'cash') s.cash += o.total
+    else s.unspecified += o.total
     s.byType[o.type] = (s.byType[o.type] ?? 0) + 1
     if (o.paidAt) s.byHour[hourOf(o.paidAt)] += o.total
     for (const it of o.items) {

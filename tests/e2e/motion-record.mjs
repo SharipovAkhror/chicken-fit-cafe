@@ -12,6 +12,7 @@ function fakeServer() {
       case 'pos_pull': return { server_time: new Date().toISOString(), staff: { id: 's', name: 'A', role: 'admin' }, orders: [], shifts: [], menu: [], categories: [], tables }
       case 'rescue_store_snapshot': st.snapshots.push(a.p_snapshot.sha256); return { id: 'x', duplicate: false }
       case 'rescue_verify': return { orders_by_day: {}, orders: st.legacyOrders, shifts: 0 }
+      case 'rescue_verify_receipts': return { checked: a.p_receipts.length, missing: 0, conflicting: 0 }
       case 'rescue_save_report': case 'pos_logout': return null
       case 'report_shift': return { number: 1, cashier_name: 'Кассир 1', opened_at: new Date().toISOString(), initial_cash: 100000, orders_count: 1, total_revenue: 61000, cash_revenue: 61000, click_revenue: 0, discount_total: 0, expected_cash: 161000, dine_in: 1, takeaway: 0, delivery: 0, cancelled_count: 0, unpaid_open_count: 0, top_items: [{ name: 'Супер Комбо Chicken', qty: 1, revenue: 45000 }] }
       case 'report_sales': return { totals: { orders: 42, revenue: 2350000, cash: 1800000, click: 550000, discounts: 45000, cancelled: 1, unpaid_open: 0 },
@@ -61,7 +62,7 @@ const r1 = await session({ width: 1366, height: 768 }, async (p) => {
   await p.getByRole('button', { name: 'Удалить' }).click(); await W(p, 1100)
   await p.getByRole('button', { name: 'Оплатить' }).click(); await W(p, 1000)
   await p.getByRole('dialog').getByRole('button', { name: 'Закрыть' }).click(); await W(p, 800)
-  await p.getByRole('button', { name: 'Пречек' }).click(); await W(p, 800)
+  await p.getByRole('button', { name: 'Распечатать счёт' }).click(); await W(p, 800)
   await p.getByRole('button', { name: 'Столы' }).first().click(); await W(p, 1800)
 })
 console.log('desktop', r1.path)

@@ -17,17 +17,43 @@ npm run test:pg           # импорт legacy-фикстуры через pos_
 Локальный Postgres 17 — см. [`setup.md`](setup.md#тесты). В CI то же делает job `migrations`.
 
 ## Применение в прод (Supabase `ikvontqurgzopdmsdmla`)
-История в прод-БД (`supabase_migrations.schema_migrations`) совпадает с файлами репозитория: версия = префикс имени файла,
-имя = остаток (выровнена 04.10.2026). Стандартный путь — Supabase CLI:
+Стандартный путь — Supabase CLI. Проверка 03.12.2026 подтвердила 17 записей в журнале и три миграции, применённые под другими версиями. Для `pins_devices` и `session_revoke` совпал SQL с нормализованными переносами строк. Для `line_sanity` различались пробелы и комментарии.
+
+| Миграция | Версия в прод-БД | Версия в Git |
+|---|---|---|
+| `pins_devices` | `20261025053223` | `20261025000100` |
+| `session_revoke` | `20261026185803` | `20261026000100` |
+| `line_sanity` | `20261031165259` | `20261031000100` |
+
+Проверьте журнал запросом только на чтение:
+
 ```bash
-npx supabase login                                        # или SUPABASE_ACCESS_TOKEN
-npx supabase link --project-ref ikvontqurgzopdmsdmla      # спросит пароль БД (Project Settings → Database)
-npx supabase migration list                               # Local и Remote совпадают, новая — только в Local
-npx supabase db push --dry-run                            # должна быть ровно новая миграция
-npx supabase db push                                      # применяет и записывает в историю
+supabase db query --remote=ikvontqurgzopdmsdmla --read-only --output json \
+  "select version, name from supabase_migrations.schema_migrations order by version"
 ```
-Без `link`: `npx supabase db push --db-url "$DATABASE_URL"` (строка Session pooler из Supabase → Connect; в репозиторий не класть).
-После успешного применения `migration list` показывает её в обеих колонках, `db push --dry-run` — «Remote database is up to date».
+
+Для текущего журнала проверен следующий вариант с CLI 3.4.0. Выполните в Bash из корня ветки, где находятся миграции. Временный каталог сопоставляет старые файлы с версиями рабочего журнала. `DATABASE_URL` задаётся для проверяемой базы через приватное окружение.
+
+```bash
+release_dir="$(mktemp -d)"
+mkdir -p "$release_dir/supabase/migrations"
+cp supabase/migrations/*.sql "$release_dir/supabase/migrations/"
+(
+  cd "$release_dir/supabase/migrations" || exit 1
+  mv 20261025000100_pins_devices.sql 20261025053223_pins_devices.sql &&
+    mv 20261026000100_session_revoke.sql 20261026185803_session_revoke.sql &&
+    mv 20261031000100_line_sanity.sql 20261031165259_line_sanity.sql
+) && supabase db push --workdir "$release_dir" --remote="$DATABASE_URL" --skip-vault --dry-run
+```
+
+На 09.12.2026 для `product/next` подтверждены 17 записей журнала и 24 ожидающие миграции. Проверка сопоставила SQL трёх прежних версий с другими ID. При смене SHA или состояния базы получите новый список из Git и рабочей базы в режиме чтения:
+
+```bash
+supabase db query --remote=ikvontqurgzopdmsdmla --read-only --agent=no --output json \
+  --file scripts/audit-production.sql | node scripts/verify-migration-history.mjs
+```
+
+Сравните результат с `--dry-run` и репетицией на восстановленной отдельной БД. Для рабочего применения требуется согласие владельца. Применяйте из того же временного каталога командой выше без `--dry-run`. Повторный пробный запуск должен сообщить «Remote database is up to date». Миграция `20261129000500` защищает каталог от устаревшей автосверки и должна быть применена до возврата скрытых позиций.
 
 Запасной путь — `psql` (или SQL Editor: вставить файл целиком → Run), затем вручную записать историю под тем же именем файла:
 ```bash
@@ -36,7 +62,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -1 -f "$F"            # одна тра�
 psql "$DATABASE_URL" -c "insert into supabase_migrations.schema_migrations(version, name) values ('20261005000100', 'example')"
 ```
 Проверка в обоих случаях: `select version, name from supabase_migrations.schema_migrations order by version desc limit 3;`,
-затем `curl -fsS https://chicken-fit-cafe.vercel.app/api/keepalive` и readonly-проверка из [`release.md`](release.md#релиз)
+затем проверка страниц и readonly-проверка из [`release.md`](release.md#релиз)
 (старый прод-клиент должен работать с новой схемой). Отметить миграцию в таблице ниже.
 Если `db push` пишет «Remote migration versions not found in local migrations directory» — история снова разошлась:
 не чинить наугад, сравнить `migration list` и при согласии владельца выровнять `supabase migration repair`.
