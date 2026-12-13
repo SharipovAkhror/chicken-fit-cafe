@@ -4,6 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useRuntime } from '@/features/app/runtime'
 import { PAYMENT_LABEL, requiredPaymentMethod, type Order, type PaymentMethod } from '@/domain/order'
 import { formatUZS } from '@/domain/money'
+import { orderAmountAllowed, ORDER_AMOUNT_ERROR } from '@/domain/cart'
 import { Banknote, Check, ChefHat, Printer, Smartphone } from 'lucide-react'
 import { Modal, Money, Numpad } from './common'
 
@@ -37,7 +38,8 @@ export function PaymentDialog({ order, prepaid = 0, onClose, onPaid, onDiscount 
   const toPay = Math.max(0, due)
   const change = received - toPay
   const presets = [...new Set([10000, 50000, 100000].map((step) => Math.ceil(toPay / step) * step))].filter((v) => v > toPay)
-  const ok = !shiftClosed && (toPay === 0 || method === 'click_payme' || cash === '' || received >= toPay)
+  const validAmount = orderAmountAllowed(order, method === 'cash' && cash ? received + prepaid : null)
+  const ok = validAmount && !shiftClosed && (toPay === 0 || method === 'click_payme' || cash === '' || received >= toPay)
   const confirm = async () => {
     if (submitting.current || !ok) return
     submitting.current = true
@@ -124,6 +126,7 @@ export function PaymentDialog({ order, prepaid = 0, onClose, onPaid, onDiscount 
       </div>
       </fieldset>
       {error && <p role="alert" className="banner banner-danger mt-2">{error}</p>}
+      {!validAmount && <p role="alert" className="banner banner-danger mt-2">{ORDER_AMOUNT_ERROR}</p>}
       {shiftClosed && <p role="status" className="banner banner-warn mt-2">Исходная смена закрыта. Подтвердите возврат через отмену заказа и оформите новый заказ.</p>}
       <div className="payment-submit">
         <button className="btn btn-lg btn-primary w-full" disabled={!ok || busy} onClick={() => void confirm()}>

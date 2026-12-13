@@ -90,7 +90,7 @@ export function useRuntime(): Ctx {
   return c
 }
 
-type Theme = 'light' | 'dark'
+type Theme = 'light' | 'dark' | 'monochrome'
 
 export function useTheme(): [Theme, (theme: Theme) => void] {
   const { db } = useRuntime()
@@ -98,5 +98,6 @@ export function useTheme(): [Theme, (theme: Theme) => void] {
   const setTheme = useCallback((value: Theme) => {
     void db.kv.put({ key: 'theme', value })
   }, [db])
-  return [preference?.value === 'dark' ? 'dark' : 'light', setTheme]
+  const saved = preference?.value
+  return [saved === 'dark' || saved === 'monochrome' ? saved : 'light', setTheme]
 }

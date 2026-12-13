@@ -5,6 +5,10 @@ insert into public.staff_sessions(token_hash, staff_id, device_id, expires_at)
 select public._hash_token('atomic-merge-till'), id, 'atomic-merge-till', now() + interval '1 hour'
 from public.staff where role='cashier' and is_active and not is_test limit 1;
 
+-- The paid fixture must use a drawer even when the test runs in the overnight cutoff gap.
+insert into public.shifts(id, number, business_date, opened_at, cashier_name, status)
+values ('18000000-0000-4000-8000-000000000000', 18000, public._business_date(now()), now(), 'Тест', 'open');
+
 set local role anon;
 do $$
 declare
@@ -25,7 +29,8 @@ begin
     draft || jsonb_build_object('id',target_id,'number','18-2','items',target_items,'total',20000));
   perform public.pos_apply_mutation(token, gen_random_uuid(), 'order.upsert',
     draft || jsonb_build_object('id',paid_id,'number','18-3','items',source_items,'total',10000,
-      'status','completed','paymentStatus','paid','paymentMethod','cash'));
+      'status','completed','paymentStatus','paid','paymentMethod','cash',
+      'shiftId','18000000-0000-4000-8000-000000000000','paidAt',now()));
   merger := draft || jsonb_build_object('id',target_id,'sourceId',source_id,'reason','Объединён со столом 2',
     'sourceItems',source_items,'targetItems',target_items,'sourceTotal',10000,'targetTotal',20000,
     'items',target_items || source_items,'total',30000);

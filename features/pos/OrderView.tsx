@@ -4,7 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { LocalDb } from '@/data/local-db'
 import { hasPendingMerge } from '@/data/outbox'
 import { ArrowLeft, ArrowRightLeft, Ban, CheckCircle2, ChefHat, Clock3, Coffee, Flame, HandPlatter, LayoutGrid, Minus, MoreHorizontal, Plus, Printer, ReceiptText, RotateCcw, Salad, Search, ShoppingBasket, Soup, StickyNote, Truck, Utensils, Wallet, Wheat, X } from 'lucide-react'
-import { addItem, baseName, cartCount, gramsOf, isPriceOverridden, lineTotal, setQty, updateLine } from '@/domain/cart'
+import { addItem, baseName, cartCount, gramsOf, isPriceOverridden, lineTotal, orderAmountAllowed, ORDER_AMOUNT_ERROR, setQty, updateLine } from '@/domain/cart'
 import { PAYMENT_LABEL, TYPE_LABEL, amountDue, displayStatus, isActive, isClosed, prepaidOf, type Order, type PaymentMethod } from '@/domain/order'
 import { formatUZS } from '@/domain/money'
 import { kindOf, optionsOf, hasOptions, pricedVariantPrice, pricePerKgOf, type ProductOptions } from '@/domain/product'
@@ -211,6 +211,10 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
   }
   const handToTill = async () => {
     if (sendingHandoff || handoffQueued || handoff) return
+    if (!orderAmountAllowed(order, order.cashReceived)) {
+      setHandoffError(ORDER_AMOUNT_ERROR)
+      return
+    }
     const phone = (order.customerPhone ?? '').replace(/\D/g, '')
     if (!order.items.length || !order.deliveryAddress?.trim() || phone.length < 7 || phone.length > 15) {
       setHandoffError('Добавьте блюдо, адрес и телефон из 7–15 цифр.')
@@ -272,6 +276,7 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
   )
 
   const due = amountDue(order)
+  const invalidAmount = !orderAmountAllowed(order, order.cashReceived)
   const prepaid = prepaidOf(order)
   const hasKitchen = order.items.some((i) => i.isKitchen)
   const kitchenFirst = order.type === 'dine_in' && hasKitchen && order.status === 'open'
@@ -386,17 +391,20 @@ export function OrderView({ initial, onBack, compact }: { initial: Order; onBack
           </section>
         )}
         {!locked ? (
-          <div className="ticket-actions" data-kitchen-first={kitchenFirst || undefined}>
-            {hasKitchen && (
-              <button className={`btn btn-lg${kitchenFirst ? ' btn-primary' : ''}`} disabled={sending} onClick={toKitchen}>
-                <ChefHat size={20} aria-hidden />{sending ? 'Отправляем…' : order.status === 'open' ? 'Отправить на кухню' : 'Повторить отправку'}
+          <>
+            {invalidAmount && <p role="alert" className="banner banner-danger">{ORDER_AMOUNT_ERROR} Черновик доступен для исправления.</p>}
+            <div className="ticket-actions" data-kitchen-first={kitchenFirst || undefined}>
+              {hasKitchen && (
+                <button className={`btn btn-lg${kitchenFirst ? ' btn-primary' : ''}`} disabled={sending || invalidAmount} onClick={toKitchen}>
+                  <ChefHat size={20} aria-hidden />{sending ? 'Отправляем…' : order.status === 'open' ? 'Отправить на кухню' : 'Повторить отправку'}
+                </button>
+              )}
+              <button className={`btn btn-lg${kitchenFirst ? '' : ' btn-primary'}`} disabled={!order.items.length || sending || invalidAmount} onClick={() => setPaying(true)}>
+                <Wallet size={20} aria-hidden /><span>Оплатить</span><span className="sr-only">{formatUZS(prepaid ? Math.max(0, due) : order.total)} сум</span>
               </button>
-            )}
-            <button className={`btn btn-lg${kitchenFirst ? '' : ' btn-primary'}`} disabled={!order.items.length || sending} onClick={() => setPaying(true)}>
-              <Wallet size={20} aria-hidden /><span>Оплатить</span><span className="sr-only">{formatUZS(prepaid ? Math.max(0, due) : order.total)} сум</span>
-            </button>
-            <button className="btn btn-ghost ticket-precheck" disabled={!order.items.length || sending} onClick={precheck}><Printer size={18} aria-hidden />Распечатать счёт</button>
-          </div>
+              <button className="btn btn-ghost ticket-precheck" disabled={!order.items.length || sending || invalidAmount} onClick={precheck}><Printer size={18} aria-hidden />Распечатать счёт</button>
+            </div>
+          </>
         ) : (
           <>
             {isClosed(order) && <div className="banner banner-success" role="status"><CheckCircle2 size={18} aria-hidden />Заказ закрыт и оплачен</div>}

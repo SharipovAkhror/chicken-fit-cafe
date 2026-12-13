@@ -38,6 +38,9 @@ try {
   await desktop.getByRole('tab', { name: 'Кофе', exact: true }).click()
   const coffee = desktop.getByRole('button', { name: /^Американо,/ })
   const dialog = desktop.getByRole('dialog', { name: 'Американо', exact: true })
+  const coffeePhoto = coffee.locator('img[src="/menu/thumb/coffee-americano.webp"]')
+  await coffeePhoto.waitFor({ state: 'visible' })
+  assert.equal(await coffeePhoto.evaluate((image) => image.decode().then(() => image.naturalWidth)), 240)
 
   await coffee.click()
   assert.equal(await dialog.getByRole('button', { name: /^S\s*·/ }).count(), 0)

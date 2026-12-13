@@ -34,6 +34,9 @@ export type CartItem = {
 export const MAX_GRAMS = 20_000 // 20 кг
 export const MAX_QTY = 500 // штук в одной строке
 export const MAX_LINE_TOTAL = 50_000_000 // сум за строку
+// Согласовано с orders_amount_limit в PostgreSQL.
+export const MAX_ORDER_AMOUNT = 50_000_000
+export const ORDER_AMOUNT_ERROR = 'Сумма заказа или наличных превышает лимит 50 000 000 сум. Проверьте ввод.'
 const clampInt = (n: number, max: number) => Math.min(max, Math.max(0, Math.round(Number.isFinite(n) ? n : 0)))
 export const clampGrams = (g: number) => clampInt(g, MAX_GRAMS)
 export const clampQty = (q: number) => clampInt(q, MAX_QTY)
@@ -84,6 +87,12 @@ export const cartSubtotal = (cart: CartItem[]): number => cart.reduce((s, i) => 
 export const cartCount = (cart: CartItem[]): number => cart.reduce((s, i) => s + (i.weightKg ? 1 : i.qty), 0)
 
 export type Totals = { subtotal: number; discountAmount: number; deliveryFee: number; total: number }
+
+export function orderAmountAllowed({ subtotal, deliveryFee, total }: Totals, cashReceived: number | null = null): boolean {
+  return [subtotal, deliveryFee, total, cashReceived ?? 0].every(
+    (amount) => Number.isSafeInteger(amount) && amount >= 0 && amount <= MAX_ORDER_AMOUNT,
+  )
+}
 
 /** Итоги: скидка в % от подытога ИЛИ фиксированная сумма (что задано), доставка сверху. Всё целыми сумами. */
 export function computeTotals(cart: CartItem[], discountPercent = 0, customDiscount = 0, deliveryFee = 0): Totals {

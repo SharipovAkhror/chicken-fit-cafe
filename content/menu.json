@@ -1095,6 +1095,7 @@
       "items": [
         {
           "id": "coffee-americano",
+          "image": "/menu/coffee-americano.webp",
           "name": {"ru":"Американо","uz":"Amerikano","en":"Americano"},
           "price": 15000,
           "options": {
@@ -1107,6 +1108,7 @@
         },
         {
           "id": "coffee-espresso",
+          "image": "/menu/coffee-espresso.webp",
           "name": {"ru":"Эспрессо","uz":"Espresso","en":"Espresso"},
           "price": 15000,
           "options": {
@@ -1119,6 +1121,7 @@
         },
         {
           "id": "coffee-double-espresso",
+          "image": "/menu/coffee-double-espresso.webp",
           "name": {"ru":"Двойной эспрессо","uz":"Ikki porsiya espresso","en":"Double Espresso"},
           "price": 19000,
           "options": {
@@ -1131,6 +1134,7 @@
         },
         {
           "id": "coffee-cappuccino",
+          "image": "/menu/coffee-cappuccino.webp",
           "name": {"ru":"Капучино","uz":"Kapuchino","en":"Cappuccino"},
           "price": 19000,
           "options": {
@@ -1143,6 +1147,7 @@
         },
         {
           "id": "coffee-latte",
+          "image": "/menu/coffee-latte.webp",
           "name": {"ru":"Латте","uz":"Latte","en":"Latte"},
           "price": 19000,
           "options": {
@@ -1155,6 +1160,7 @@
         },
         {
           "id": "coffee-flat-white",
+          "image": "/menu/coffee-flat-white.webp",
           "name": {"ru":"Флэт уайт","uz":"Flet uayt","en":"Flat White"},
           "price": 19000,
           "options": {
@@ -1167,6 +1173,7 @@
         },
         {
           "id": "coffee-macchiato",
+          "image": "/menu/coffee-macchiato.webp",
           "name": {"ru":"Макиато","uz":"Makiato","en":"Macchiato"},
           "price": 19000,
           "options": {
@@ -1179,6 +1186,7 @@
         },
         {
           "id": "coffee-iced",
+          "image": "/menu/coffee-iced.webp",
           "name": {"ru":"Айс-кофе","uz":"Muzli qahva","en":"Iced Coffee"},
           "price": 19000,
           "options": {

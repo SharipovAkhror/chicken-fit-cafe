@@ -55,9 +55,10 @@ export function SettingsView({ paper, setPaper, rescue }: { paper: Paper; setPap
         <h2 id="s-look" className="section-title">{theme === 'dark' ? <Moon size={20} aria-hidden /> : <Sun size={20} aria-hidden />}Оформление</h2>
         <div className="setting-row">
           <span><b>Тема</b><span className="muted text-sm block">Тёмная удобнее вечером</span></span>
-          <div className="seg" role="radiogroup" aria-label="Тема">
+          <div className="seg flex-wrap" role="radiogroup" aria-label="Тема">
             <button role="radio" aria-checked={theme === 'light'} onClick={() => setTheme('light')}>Светлая</button>
             <button role="radio" aria-checked={theme === 'dark'} onClick={() => setTheme('dark')}>Тёмная</button>
+            <button role="radio" aria-checked={theme === 'monochrome'} onClick={() => setTheme('monochrome')}>Чёрно-белая</button>
           </div>
         </div>
       </section>

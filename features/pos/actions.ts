@@ -1,6 +1,6 @@
 /** Операции кассы: сначала локально (IndexedDB), затем в outbox. Работают без сети. */
 import { uuidv4 } from '@/domain/ids'
-import { computeTotals, mergeCarts, type CartItem } from '@/domain/cart'
+import { computeTotals, mergeCarts, orderAmountAllowed, ORDER_AMOUNT_ERROR, type CartItem } from '@/domain/cart'
 import { isActive, operationalShiftCutoff, prepaidOf, requiredPaymentMethod, statusAfterPayment, type Order, type OrderStatus, type OrderType, type PaymentMethod, type Shift } from '@/domain/order'
 import type { LocalDb, MenuItemRow } from '@/data/local-db'
 import { readKitchenTickets, writeKitchenTickets } from '@/data/kitchen'
@@ -37,6 +37,7 @@ export function withTotals(o: Order, items: CartItem[], discountPercent = o.disc
 }
 
 async function stageOrder(db: LocalDb, o: Order, extra: Record<string, unknown> = {}): Promise<Order> {
+  if (!orderAmountAllowed(o, o.cashReceived)) throw new Error(ORDER_AMOUNT_ERROR)
   const stored = await db.orders.get(o.id)
   if (await hasPendingMerge(db, o.id)) throw new Error('Дождитесь синхронизации объединения столов.')
   if (stored && (!isActive(stored) || (stored.reopenedAt ?? null) !== (o.reopenedAt ?? null))) {
@@ -61,6 +62,7 @@ export async function pushOrderDraft(db: LocalDb, id: string): Promise<Order | u
   const next = await db.transaction('rw', db.orders, db.outbox, db.kv, async () => {
     const draft = await db.orders.get(id)
     if (!draft?.dirty || !isActive(draft) || (!draft.items.length && !draft.number)) return
+    if (!orderAmountAllowed(draft, draft.cashReceived)) return
     if (await hasPendingMerge(db, id)) return
     return stageOrder(db, draft)
   })
@@ -200,6 +202,7 @@ export async function mergeOrders(db: LocalDb, into: Order, from: Order, fromLab
     const items = mergeCarts(target.items, source.items)
     const updatedAt = new Date().toISOString()
     const next: Order = { ...withTotals(target, items), precheckAt: target.precheckAt ? null : target.precheckAt, updatedAt, dirty: false }
+    if (!orderAmountAllowed(next, next.cashReceived)) throw new Error(ORDER_AMOUNT_ERROR)
     const reason = `Объединён со счётом №${next.number} (${fromLabel})`
     await db.orders.put(next)
     await db.orders.put({ ...source, status: 'cancelled', notes: [source.notes, reason].filter(Boolean).join('\n'), updatedAt, dirty: false })
