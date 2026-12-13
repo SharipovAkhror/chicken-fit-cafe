@@ -34,15 +34,26 @@ async function login(path, pin, prepare = () => {}) {
 
 const money = (text) => Number(text.replace(/\s/g, ''))
 
+async function salesCsv(page) {
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Скачать CSV' }).click()
+  const chunks = []
+  for await (const chunk of await (await download).createReadStream()) chunks.push(chunk)
+  const [, row] = Buffer.concat(chunks).toString('utf8').trim().split('\r\n')
+  const [, count, revenue, , click] = row?.split(';') ?? []
+  return { count: Number(count ?? 0), revenue: Number(revenue ?? 0), click: Number(click ?? 0) }
+}
+
 async function sales(page) {
   const main = page.getByRole('main')
-  const metric = (name) => main.locator('.panel').filter({ has: page.getByText(name, { exact: true }) }).locator('> .tabular-nums')
+  const metric = (name) => main.locator('.panel').filter({ has: page.getByText(name, { exact: true }) }).locator('> strong')
+  const count = money(await metric('Оплачено заказов').innerText())
   const revenue = money(await metric('Выручка').innerText())
   const click = money(await metric('Click / Payme').innerText())
   const dishRow = main.getByRole('row').filter({ has: page.getByRole('cell', { name: dish, exact: true }) })
   const cells = await dishRow.getByRole('cell').allTextContents()
   const quantity = cells.length ? money(cells[1].replace(/\s*шт\.$/, '')) : 0
-  return { revenue, click, quantity, dishNet: cells.length ? money(cells[2]) : 0 }
+  return { count, revenue, click, quantity, dishNet: cells.length ? money(cells[2]) : 0 }
 }
 
 try {
@@ -105,13 +116,37 @@ try {
     .filter({ has: kitchen.getByText('№' + orderNumber, { exact: true }) })
     .filter({ has: kitchen.getByText(new RegExp('^' + table + '(?: · оплачен)?$')) })
   await ticket.getByRole('listitem').getByText('1 × ' + dish, { exact: true }).waitFor()
+  await synced.waitFor()
+  const paymentRpc = rpc + 'pos_apply_mutation'
+  const isPaidOrder = (request) => {
+    if (request.url() !== paymentRpc || request.method() !== 'POST') return false
+    const body = request.postDataJSON()
+    return body.p_kind === 'order.upsert' && body.p_payload.paymentStatus === 'paid'
+  }
+  let firstPayment
+  await till.route(paymentRpc, async (route) => {
+    if (firstPayment || !isPaidOrder(route.request())) return route.continue()
+    const applied = await route.fetch()
+    assert.ok(applied.ok(), 'PostgreSQL must record the payment before the response is lost')
+    assert.equal((await applied.json()).duplicate, false)
+    firstPayment = route.request().postDataJSON()
+    await route.fulfill({ status: 503, json: { message: 'Fixture: lost payment response' } })
+  })
+  const retry = till.waitForResponse((response) => response.ok() && isPaidOrder(response.request()))
   await payment.getByRole('radio', { name: 'Click / Payme' }).click()
   await payment.getByRole('checkbox', { name: 'Печатать чек' }).uncheck()
+  await till.context().setOffline(true)
   await payment.getByRole('button', { name: 'Оплачено', exact: true }).click()
   const toast = till.getByRole('status').filter({ hasText: /оплачен и закрыт/ })
   await toast.waitFor()
   assert.match(await toast.innerText(), new RegExp('№' + orderNumber + ' оплачен'))
   await freeTable.waitFor()
+  assert.equal(firstPayment, undefined, 'The payment is still local while the browser is offline')
+  await till.context().setOffline(false)
+  const retriedPayment = await retry
+  assert.equal((await retriedPayment.json()).duplicate, true)
+  assert.deepEqual(retriedPayment.request().postDataJSON(), firstPayment)
+  await till.unroute(paymentRpc)
   await ticket.getByText(table + ' · оплачен', { exact: true }).waitFor()
   await ticket.getByRole('button', { name: 'Начать' }).click()
   await ticket.getByRole('button', { name: 'Готово' }).click()
@@ -132,11 +167,25 @@ try {
   await till.getByRole('heading', { name: 'Блюда по выручке' }).waitFor()
   const after = await sales(till)
   assert.deepEqual(after, {
+    count: before.count + 1,
     revenue: before.revenue + amount,
     click: before.click + amount,
     quantity: before.quantity + 1,
     dishNet: before.dishNet + amount,
   })
+  const observer = await login('/pos', '12345678')
+  const observerNav = observer.getByRole('navigation', { name: 'Разделы' })
+  await observerNav.getByRole('button', { name: 'Заказы', exact: true }).click()
+  const receipt = observer.getByRole('row').filter({
+    has: observer.getByRole('button', { name: 'Печать чека ' + orderNumber, exact: true }),
+  })
+  await receipt.getByRole('cell', { name: 'Click / Payme', exact: true }).waitFor()
+  assert.equal(await receipt.count(), 1)
+  await observerNav.getByRole('button', { name: 'Отчёты', exact: true }).click()
+  assert.deepEqual(await sales(observer), after)
+  assert.deepEqual(await salesCsv(observer), { count: after.count, revenue: after.revenue, click: after.click })
+  await observer.context().close()
+  console.log('PASS офлайн-оплата с потерей ответа даёт один чек в истории, отчёте и CSV второй кассы')
   await nav('Смена')
   const reportRpc = rpc + 'report_shift'
   await till.route(reportRpc, (route) => route.abort('failed'))

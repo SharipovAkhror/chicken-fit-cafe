@@ -74,9 +74,11 @@ async function newDish(page, name, image) {
 async function assertCatalogPhoto(page, name, url) {
   const response = await page.request.post(rpc('public_menu'), { data: {}, maxRedirects: 0 })
   assert.ok(response.ok())
-  const item = (await response.json()).items.find((row) => row.name_ru === name)
-  assert.ok(item, `PostgreSQL public menu has ${name}`)
+  const matches = (await response.json()).items.filter((row) => row.name_ru === name)
+  assert.equal(matches.length, 1, `PostgreSQL public menu has one ${name}`)
+  const [item] = matches
   assert.equal(item.image_url, url)
+  return item
 }
 
 const pull = async (page) => {
@@ -92,7 +94,7 @@ try {
   const initial = storedPhoto(await newDish(till, dish, initialImage))
   assert.ok(initial.startsWith(publicPrefix))
   assert.equal(await photoStatus(observer, initial), 200)
-  await assertCatalogPhoto(observer, dish, initial)
+  const originalItem = await assertCatalogPhoto(observer, dish, initial)
   await pull(observer)
 
   const uploadRoute = `${base}${prefix}**`
@@ -170,17 +172,27 @@ try {
   if (retained) {
     await till.unroute(rpc('pos_pull'))
     await nameField(form).fill(renamed)
+    await form.getByLabel('Категория *').selectOption('salads')
     const fixed = saveResponse(till, renamed)
     await save(form)
     const accepted = await fixed
     assert.ok(accepted.ok())
     assert.equal(storedPhoto(accepted), candidate, 'Correction reuses the uploaded original')
     await form.waitFor({ state: 'hidden' })
-    await assertCatalogPhoto(observer, renamed, candidate)
-    await pull(observer)
-    await editDish(observer, renamed).waitFor()
-    await assertCatalogPhoto(till, renamed, candidate)
-    const guest = await observer.context().newPage()
+    const published = await assertCatalogPhoto(observer, renamed, candidate)
+    assert.equal(published.id, originalItem.id)
+    assert.equal(published.category_id, 'salads')
+    const thumbnail = candidate.replace(/\.(webp|jpg)$/, '-t.$1')
+    assert.equal(await photoStatus(observer, thumbnail), 200)
+    await pull(till)
+    const fresh = await openMenu()
+    for (const page of [till, fresh]) {
+      const editor = await edit(page, renamed)
+      assert.equal(await editor.getByLabel('Категория *').inputValue(), 'salads')
+      await editor.locator('img[alt="Фото блюда"]').waitFor()
+      assert.equal(await editor.locator('img[alt="Фото блюда"]').getAttribute('src'), thumbnail)
+    }
+    const guest = await fresh.context().newPage()
     await guest.goto(`${base}/`)
     const guestImage = guest.locator(`img[src="${candidate}"]`)
     await guestImage.scrollIntoViewIfNeeded()
@@ -188,7 +200,7 @@ try {
     await guest.close()
   }
   assert.deepEqual(faults, [])
-  console.log('PASS real Storage upload, fallback thumbnails, catalog rejection, retry and two-context agreement')
+  console.log('PASS Storage failures, corrected category move with stable ID and photo, reload, fresh till and guest menu')
 } finally {
   await browser.close()
 }

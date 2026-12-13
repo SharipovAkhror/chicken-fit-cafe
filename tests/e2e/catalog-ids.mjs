@@ -18,11 +18,15 @@ async function openMenu() {
   await context.routeWebSocket('**/*', (socket) => socket.close())
   const page = await context.newPage()
   await page.goto(`${base}/pos`)
+  await loginMenu(page)
+  return page
+}
+
+async function loginMenu(page) {
   const pin = page.getByLabel('PIN сотрудника')
   await pin.fill('12345678')
   await pin.press('Enter')
   await page.getByRole('navigation', { name: 'Разделы' }).getByRole('button', { name: 'Меню', exact: true }).click()
-  return page
 }
 
 const isMenuSave = (request, dish) => request.url() === mutationUrl && request.method() === 'POST' &&
@@ -64,6 +68,8 @@ try {
   const offlineForm = await submitNewCategory(offlineTill, sameTitle)
   await offlineForm.getByRole('status').filter({ hasText: 'Ожидает подтверждения' }).waitFor()
   await offlineForm.getByRole('button', { name: 'Закрыть', exact: true }).click()
+  await offlineTill.getByRole('button', { name: /^Выйти \(/ }).click()
+  await offlineTill.getByLabel('PIN сотрудника').waitFor()
   let initialRequest
   await till.route(mutationUrl, async (route) => {
     if (initialRequest || !isMenuSave(route.request(), categories[0].dish)) return route.continue()
@@ -86,6 +92,7 @@ try {
 
   const onlineAgain = waitForSave(offlineTill, sameTitle.dish)
   await offlineTill.context().setOffline(false)
+  await loginMenu(offlineTill)
   const offlineSaved = (await onlineAgain).request().postDataJSON().p_payload
   assert.equal(offlineSaved.categoryId, retry.p_payload.categoryId, 'Two independent drafts of the same normalized title must coalesce')
 
@@ -123,7 +130,7 @@ try {
     }
   }), duplicateDish)
   assert.equal(queued, false, 'A duplicate dish must not reach the outbox')
-  console.log('PASS: distinct long titles, equal offline titles, existing category ID, duplicate dish blocked, deduplicated retry and fresh-browser persistence')
+  console.log('PASS: distinct long titles, same category after offline logout and login, existing IDs, duplicate guard and deduplicated retry')
 } finally {
   await browser.close()
 }
