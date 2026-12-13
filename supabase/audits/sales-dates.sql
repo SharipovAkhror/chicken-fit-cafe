@@ -47,6 +47,20 @@ select jsonb_build_object(
     from (select day, recorded, by_payment from totals where recorded > by_payment
           order by recorded - by_payment desc, day limit 5) t
   ),
+  'largest_shifted_recorded_days', (
+    select coalesce(jsonb_agg(row_to_json(t) order by shifted_total desc, recorded_day), '[]'::jsonb)
+    from (
+      select recorded_day, count(*) as receipts, sum(total_amount) as recorded_total,
+             count(distinct paid_day) as payment_days,
+             min(paid_day) as first_payment_day, max(paid_day) as last_payment_day,
+             count(distinct shift_id) as shifts,
+             count(*) filter (where different_day and matches_shift) as shifted_matching_shift,
+             sum(total_amount) filter (where different_day) as shifted_total
+      from dated where recorded_day is not null
+      group by recorded_day having bool_or(different_day)
+      order by shifted_total desc, recorded_day limit 5
+    ) t
+  ),
   'legacy_paid_unreliable_payment_timestamp', (
     select jsonb_build_object(
       'count', count(*), 'amount', coalesce(sum(total_amount), 0),
