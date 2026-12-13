@@ -71,6 +71,16 @@ function historyOrders() {
 function fakeServer() {
   const st = { applied: [], snapshots: new Set(), orders: new Map(), shifts: new Map(), legacyOrders: 0 }
   st.pastReceipt = { ...stuckPaidOrder(), shift_id: '00000000-0000-4000-8000-000000000077' }
+  const historyDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Samarkand' }).format(new Date(Date.now() - 86400_000))
+  const evening = `${historyDay}T23:59:59+05:00`
+  const midnight = new Date(Date.parse(evening) + 1000).toISOString()
+  st.historyDay = historyDay
+  st.extraOrders = [
+    { ...st.pastReceipt, id: '00000000-0000-4000-8000-000000000091', order_number: '991',
+      created_at: evening, paid_at: evening, status: 'completed' },
+    { ...st.pastReceipt, id: '00000000-0000-4000-8000-000000000092', order_number: '992',
+      created_at: midnight, paid_at: midnight, status: 'completed' },
+  ]
   const pastShift = { id: st.pastReceipt.shift_id, number: 77, cashier_name: 'Кассир 1', status: 'closed',
     opened_at: new Date(Date.now() - 7200_000).toISOString(), closed_at: new Date(Date.now() - 3500_000).toISOString(), initial_cash: 0, source: 'pos' }
   const { categories, menu } = seedCatalog()
@@ -492,6 +502,15 @@ async function run() {
       const reprint = await page.evaluate(() => window.__prints.at(-1))
       const paidTime = new Intl.DateTimeFormat('ru-RU', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(paidAt)
       check('повторный чек сохраняет время оплаты и номер смены заказа', reprint.includes('СМЕНА: №77') && reprint.includes(`ВРЕМЯ: ${paidTime}`))
+      const day = page.getByLabel('День')
+      const evening = page.getByRole('button', { name: 'Печать чека 991', exact: true })
+      const midnight = page.getByRole('button', { name: 'Печать чека 992', exact: true })
+      await day.fill(st.historyDay)
+      await evening.waitFor()
+      check('история включает вечерний заказ с часовым поясом PostgreSQL', await evening.count() === 1 && await midnight.count() === 0)
+      await day.fill(new Intl.DateTimeFormat('sv-SE', { timeZone }).format(new Date(st.extraOrders[1].created_at)))
+      await midnight.waitFor()
+      check('история на следующем дне начинает отсчёт с полуночи Самарканда', await midnight.count() === 1 && await evening.count() === 0)
     }
     await page.nav('Меню')
     await page.waitForTimeout(400)

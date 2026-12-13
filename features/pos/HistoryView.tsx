@@ -9,6 +9,7 @@ import { printJob } from './print'
 import { useTables } from './useData'
 
 const today = () => businessDate(new Date().toISOString())
+const dayMilliseconds = 86_400_000
 
 /** Заказы за день: поиск по номеру, повторная печать чека, открытие заказа. */
 export function HistoryView({ onOpen }: { onOpen: (o: Order) => void }) {
@@ -18,9 +19,19 @@ export function HistoryView({ onOpen }: { onOpen: (o: Order) => void }) {
   const [q, setQ] = useState('')
   const [f, setF] = useState<'all' | 'open' | 'paid' | 'cancelled'>('all')
   const orders = useLiveQuery(async () => {
-    const from = new Date(Date.parse(`${day}T00:00:00+05:00`)).toISOString()
-    const to = new Date(Date.parse(`${day}T00:00:00+05:00`) + 86400_000).toISOString()
-    return (await db.orders.where('createdAt').between(from, to).toArray()).filter((o) => o.number).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    const start = Date.parse(`${day}T00:00:00+05:00`)
+    if (!Number.isFinite(start)) return []
+    const end = start + dayMilliseconds
+    // The index compares strings. Older records can keep a PostgreSQL offset instead of Z.
+    const calendarDay = Date.parse(day)
+    const lower = new Date(calendarDay - dayMilliseconds).toISOString().slice(0, 10)
+    const upper = new Date(calendarDay + 2 * dayMilliseconds).toISOString().slice(0, 10)
+    return (await db.orders.where('createdAt').between(lower, upper).toArray())
+      .filter((order) => {
+        const created = Date.parse(order.createdAt)
+        return order.number && created >= start && created < end
+      })
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
   }, [db, day]) ?? []
   const byF = (o: Order) => f === 'all' || (f === 'cancelled' ? o.status === 'cancelled' : f === 'paid' ? isClosed(o) : o.status !== 'cancelled' && o.paymentStatus === 'unpaid')
   const list = orders.filter((o) => (!q || o.number.includes(q)) && byF(o))
